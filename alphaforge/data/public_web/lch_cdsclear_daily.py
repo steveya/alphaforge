@@ -47,8 +47,6 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
-        snapshot_date = self._snapshot_date(q)
 
         tables = self._read_html_tables(
             url=self._volumes_url,
@@ -57,6 +55,7 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
         )
 
         rows: list[pd.DataFrame] = []
+        asof_utc = self._asof_utc(q)
         value_columns = ("value", "volume", "notional", "trades")
         for table in candidate_tables(tables, any_of=value_columns):
             value_column = first_existing(table, *value_columns) or "value"
@@ -64,7 +63,7 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
             out["date"] = resolved_date_series(
                 table,
                 ["date", "trading_day"],
-                default_date=snapshot_date,
+                default_date=asof_utc.normalize(),
             )
             out["metric"] = resolved_text_series(
                 table,

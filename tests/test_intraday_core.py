@@ -91,6 +91,42 @@ def test_fetch_panel_retains_event_times_and_enforces_known_availability():
     assert panel.df.index.get_level_values("ts_utc").tolist() == [times[0]]
 
 
+def test_fetch_panel_projects_declared_release_time_for_cutoff():
+    class ProjectingSource(SimpleSource):
+        def schemas(self):
+            return {"events": TableSchema(
+                name="events", required_columns=["value"],
+                canonical_columns=["value", "published", "asof_utc"],
+                release_time_column="published",
+            )}
+
+        def fetch(self, q):
+            if not q.columns:
+                return self._df
+            return self._df[["date", "entity_id", *q.columns]]
+
+    source = ProjectingSource(pd.DataFrame({
+        "date": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-02"], utc=True),
+        "entity_id": ["A", "A", "B"],
+        "value": [1., 2., 3.],
+        "published": ["2024-01-02T08:00-05:00", "2024-01-04T15:00Z", None],
+        "asof_utc": pd.to_datetime(["2024-01-02", "2024-01-03", None], utc=True),
+    }))
+    ctx = DataContext(sources={"source": source}, calendars={}, store=None)
+    cutoff = pd.Timestamp("2024-01-03", tz="UTC")
+    for columns in (["value"], ["value", "asof_utc"]):
+        panel = ctx.fetch_panel("source", Query("events", columns, asof=cutoff))
+        assert list(panel.df) == ["value", "asof_utc"]
+        assert panel.df["value"].tolist() == [1.0]
+        assert panel.df["asof_utc"].tolist() == [pd.Timestamp("2024-01-02T13:00Z")]
+
+    selected = ctx.fetch_panel("source", Query("events", ["value", "published"], asof=cutoff))
+    assert selected.df["published"].tolist() == ["2024-01-02T08:00-05:00"]
+    default = ctx.fetch_panel("source", Query("events", [], asof=cutoff))
+    assert default.df["value"].tolist() == [1.0]
+    assert default.df["published"].tolist() == ["2024-01-02T08:00-05:00"]
+
+
 def test_xnys_trading_minutes_and_daily_close():
     from alphaforge.time.calendar import TradingCalendar
     from alphaforge.time.grids import build_grid_utc

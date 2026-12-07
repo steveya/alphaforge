@@ -70,7 +70,6 @@ class BEADataSource(RegistryApiSourceBase):
         if not self._api_key:
             raise ValueError("BEA API key required via BEA_API_KEY or constructor arg")
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, config in self._iter_entity_configs(
@@ -80,6 +79,7 @@ class BEADataSource(RegistryApiSourceBase):
             params = dict(config.get("params", {}))
             line_number = config.get("line_number", params.pop("LineNumber", None))
             payload = self._call(params)
+            asof_utc = self._asof_utc(q)
             result = payload.get("BEAAPI", {}).get("Results")
             if not isinstance(result, dict) or "Error" in result:
                 raise ValueError("BEA request did not return observation data")

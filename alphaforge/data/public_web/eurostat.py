@@ -114,7 +114,6 @@ class EurostatDataSource(RegistryApiSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -122,6 +121,7 @@ class EurostatDataSource(RegistryApiSourceBase):
             error_message="EurostatDataSource requires q.entities registry keys",
         ):
             df = self._call(cfg)
+            asof_utc = self._asof_utc(q)
             period_col = (
                 "period"
                 if "period" in df.columns

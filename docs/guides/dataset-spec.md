@@ -120,12 +120,13 @@ The dataset builder preserves request tags, annotates request/template metadata
 in the catalog, and keeps leakage detection as a best-effort warning when a
 template returns timestamps beyond the requested `asof`.
 
-On daily grids (`B`, `sessions`, `daily`), midnight session labels are mapped
-to session closes, including frames mixing labels and explicit closes. This applies equally to
-features and targets, including targets indexed by `(ts_utc, entity_id)`.
-Explicit close timestamps, intraday timestamps and event-grid timestamps are
-preserved. A target with only a timestamp index is broadcast across the requested
-entities after the same timestamp normalization.
+On daily grids (`B`, `sessions`, `daily`), UTC midnight timestamps are
+interpreted as session labels and mapped to session closes. When a label and
+an explicit close map to the same cell, the explicit close takes priority.
+This applies to features and targets, including older two-level targets with
+timestamp and entity levels in that order. A timestamp-only target is
+broadcast across the requested entities after alignment. Use an explicit
+event grid for a close that itself falls at UTC midnight.
 
 ## Fitted feature materialization
 

@@ -142,7 +142,6 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -154,6 +153,7 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
             else:
                 payload = self._call(cfg)
                 values = payload.get("Object", {}).get("Value", []) or payload.get("value", [])
+            asof_utc = self._asof_utc(q)
             for row in values:
                 period = row.get("time") or row.get("Zeit") or row.get("period")
                 date = self._parse_period(str(period))

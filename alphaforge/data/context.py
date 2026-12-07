@@ -121,12 +121,17 @@ class DataContext:
 
     def fetch_panel(self, source: str, q: Query) -> PanelFrame:
         """Legacy panel-building path for DataSource-backed loaders."""
-        df = self.sources[source].fetch(q)
-
+        data_source = self.sources[source]
         try:
-            schema = self.sources[source].schemas().get(q.table)
+            schema = data_source.schemas().get(q.table)
         except Exception:
             schema = None
+
+        release_col = schema.release_time_column if schema is not None else None
+        fetch_query = q
+        if q.columns and release_col is not None and release_col not in q.columns:
+            fetch_query = replace(q, columns=[*q.columns, release_col])
+        df = data_source.fetch(fetch_query)
 
         if schema is not None:
             panel = PanelFrame.from_long(
@@ -139,10 +144,13 @@ class DataContext:
 
         # Preserve availability supplied by the source, including unknown availability.
         if "asof_utc" not in panel.df.columns:
-            release_col = schema.release_time_column if schema is not None else None
-            panel.df["asof_utc"] = (
-                panel.df[release_col] if release_col in panel.df.columns else pd.NaT
-            )
+            panel.df["asof_utc"] = pd.NaT
+        if release_col is not None and release_col != "asof_utc" and release_col in panel.df.columns:
+            release = pd.to_datetime(panel.df[release_col], utc=True, format="mixed")
+            available = pd.to_datetime(panel.df["asof_utc"], utc=True, format="mixed")
+            panel.df["asof_utc"] = available.where(release.isna() | (available >= release), release)
+            if fetch_query is not q and schema is not None and release_col not in schema.required_columns:
+                panel.df.drop(columns=[release_col], inplace=True)
 
         # If the source provides a schema and it's a daily/business series,
         # map the input date labels to session close UTC timestamps using calendar.
@@ -173,7 +181,7 @@ class DataContext:
             panel = panel.slice(end=q.asof)
             available = pd.to_datetime(panel.df["asof_utc"], utc=True, format="mixed")
             known_by_cutoff = available <= q.asof
-            if schema is None or schema.release_time_column is None:
+            if release_col is None:
                 known_by_cutoff |= available.isna()
             panel = PanelFrame(panel.df.loc[known_by_cutoff])
         if self.universe is not None:

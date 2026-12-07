@@ -773,12 +773,13 @@ class PITAccessor:
 
         where_clause = " AND ".join(filters)
         query = f"""
-            SELECT obs_date, source_asof_utc, value
+            SELECT obs_date, source_asof_utc, value, source
             FROM (
                 SELECT
                     obs_date,
                     asof_utc AS source_asof_utc,
                     value,
+                    source,
                     ROW_NUMBER() OVER (
                         PARTITION BY obs_date
                         ORDER BY asof_utc DESC
@@ -2024,13 +2025,13 @@ class PITAccessor:
             return rows
 
         # A bounded/incremental run can invalidate a value written by an earlier run.
-        prior = self.get_snapshot(
+        prior = self._get_snapshot_rows_with_source_asof(
             output_series_key,
             asof_values[0] - pd.Timedelta(microseconds=1),
             start=start_obs,
             end=end_obs,
         )
-        live_obs = set(prior.dropna().index)
+        live_obs = set(prior.loc[prior["source"].eq(source) & prior["value"].notna(), "obs_date"])
         # Source upserts can correct an already materialized vintage. Keep its
         # existing output keys (including invalidations) so replay is idempotent
         # even when the corrected calculation produces no rows at that vintage.
@@ -2041,16 +2042,25 @@ class PITAccessor:
             start_asof=asof_values[0],
             end_asof=asof_values[-1],
         )
+        owned = stored["source"].eq(source).fillna(False)
         stored_obs_by_asof = {
             pd.Timestamp(asof): set(group["obs_date"])
-            for asof, group in stored.groupby("asof_utc", sort=False)
+            for asof, group in stored.loc[owned].groupby("asof_utc", sort=False)
+        }
+        other_obs_by_asof = {
+            pd.Timestamp(asof): set(group["obs_date"])
+            for asof, group in stored.loc[~owned].groupby("asof_utc", sort=False)
         }
         current_obs_by_asof = {
             pd.Timestamp(asof): set(group.loc[group["value"].notna(), "obs_date"])
             for asof, group in rows.groupby("asof_utc", sort=False)
         }
         missing_rows: list[dict[str, object]] = []
-        for asof in asof_values:
+        for asof in sorted(set(asof_values) | other_obs_by_asof.keys()):
+            other_obs = other_obs_by_asof.get(asof, set())
+            live_obs.difference_update(other_obs)
+            if asof not in lineage_by_asof:
+                continue
             current_obs = current_obs_by_asof.get(asof, set())
             previous_obs = live_obs | stored_obs_by_asof.get(asof, set())
             for obs_date in sorted(previous_obs - current_obs):
@@ -2495,7 +2505,7 @@ class PITAccessor:
 
         where_clause = " AND ".join(filters)
         query = f"""
-            SELECT obs_date, asof_utc, value
+            SELECT obs_date, asof_utc, value, source
             FROM {_PIT_TABLE}
             WHERE {where_clause}
             ORDER BY obs_date, asof_utc
@@ -2535,6 +2545,15 @@ class PITAccessor:
 
         start_asof_utc = to_utc_aware(start_asof) if start_asof is not None else None
         end_asof_utc = to_utc_aware(end_asof) if end_asof is not None else None
+        source = f"pit_transform:{transform_id}"
+        stored = self._fetch_revision_rows(
+            series_key=spec.output_series_key,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            start_asof=None,
+            end_asof=end_asof,
+        )
+        stored_by_obs = {obs: group for obs, group in stored.groupby("obs_date", sort=False)}
 
         chunks: list[pd.DataFrame] = []
         for obs_date, group in raw.groupby("obs_date", dropna=False):
@@ -2551,10 +2570,22 @@ class PITAccessor:
             # Retain invalidations after the first defined revision, including when
             # that first value precedes the requested output window. A source
             # correction can also invalidate an already stored initial revision.
-            stored = self.get_revision_timeline(
-                spec.output_series_key, pd.Timestamp(obs_date), end_asof=end_asof
-            )
-            keep = transformed.notna().cummax() | transformed.index.isin(stored.index)
+            keep = transformed.notna().cummax()
+            if obs_date in stored_by_obs:
+                existing = stored_by_obs[obs_date]
+                owned = existing["source"].eq(source).fillna(False)
+                others = pd.DatetimeIndex(existing.loc[~owned, "asof_utc"])
+                if len(others):
+                    # A competing value ends our ownership until this transform
+                    # produces another defined value for the observation.
+                    defined = transformed.notna()
+                    ownership = pd.concat([
+                        pd.Series(False, index=others),
+                        pd.Series(True, index=transformed.index[defined]),
+                    ])
+                    ownership = ownership.loc[~ownership.index.duplicated(keep="last")].sort_index()
+                    keep = ownership.reindex(transformed.index, method="ffill", fill_value=False)
+                keep |= transformed.index.isin(existing.loc[owned, "asof_utc"])
             transformed = transformed[keep]
             if transformed.empty:
                 continue
@@ -2578,7 +2609,7 @@ class PITAccessor:
                         "obs_date": [obs_date] * len(transformed),
                         "asof_utc": transformed.index,
                         "value": transformed.to_numpy(),
-                        "source": [f"pit_transform:{transform_id}"] * len(transformed),
+                        "source": source,
                         "meta_json": [meta_json] * len(transformed),
                     }
                 )

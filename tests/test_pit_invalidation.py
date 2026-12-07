@@ -153,6 +153,68 @@ def test_initial_missing_outputs_remain_omitted_and_strict_ingestion_still_rejec
         pit.upsert_pit_observations(raw)
 
 
+@pytest.mark.parametrize("kind", ["transform", "graph", "revision_path"])
+def test_missing_output_preserves_a_different_producer_at_the_same_vintage(pit, kind):
+    asof = pd.Timestamp("2024-01-02", tz="UTC")
+    pit.upsert_pit_observations(pd.DataFrame({
+        "series_key": ["A", "B", "OUT"],
+        "obs_date": pd.Timestamp("2024-01-01"),
+        "asof_utc": asof,
+        "value": [10.0, 0.0, 42.0],
+        "source": ["raw", "raw", "raw"],
+    }))
+    if kind == "transform":
+        spec = PITTransformSpec("A", "OUT", op="binary",
+                                params={"right_series_key": "B", "operator": "div"})
+        pit.apply_transform(spec)
+    elif kind == "graph":
+        node = PITExpressionNode("ratio", "OUT", "a / b", {"a": "A", "b": "B"})
+        pit.apply_expression_graph(PITExpressionGraphSpec(nodes=(node,)))
+    else:
+        spec = PITTransformSpec("A", "OUT", axis="revision_path", op="lag", params={"periods": 1})
+        pit.apply_transform(spec, allow_experimental=True)
+    assert pit.get_snapshot("OUT", asof).tolist() == [42.0]
+    assert pit.conn.execute(
+        "SELECT source FROM pit_observations WHERE series_key = 'OUT'"
+    ).fetchall() == [("raw",)]
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_missing_output_preserves_a_different_producer_between_vintages(pit, bounded):
+    _inputs(pit, include_revision=False)
+    pit.apply_transform(_ratio())
+    _inputs(pit)
+    cutoff = pd.Timestamp("2024-01-03", tz="UTC")
+    pit.upsert_pit_observations(pd.DataFrame({
+        "series_key": ["RATIO"],
+        "obs_date": [pd.Timestamp("2024-01-01")],
+        "asof_utc": [pd.Timestamp("2024-01-02T12:00Z")],
+        "value": [42.0],
+        "source": ["raw"],
+    }))
+    pit.apply_transform(_ratio(), start_asof=cutoff if bounded else None)
+    assert pit.get_snapshot("RATIO", cutoff).tolist() == [42.0]
+    assert pit.get_snapshot("RATIO", pd.Timestamp("2024-01-04", tz="UTC")).tolist() == [2.5]
+
+
+@pytest.mark.parametrize("raw_vintage", ["2024-01-02T12:00Z", "2024-01-03T00:00Z"])
+def test_revision_path_missing_output_preserves_a_different_producer_after_own_value(pit, raw_vintage):
+    _inputs(pit)
+    pit.apply_transform(_ratio())
+    spec = PITTransformSpec("RATIO", "REVISION_MEAN", axis="revision_path", op="rolling",
+                            params={"window": 1})
+    pit.upsert_pit_observations(pd.DataFrame({
+        "series_key": ["REVISION_MEAN"],
+        "obs_date": [pd.Timestamp("2024-01-01")],
+        "asof_utc": [pd.Timestamp(raw_vintage)],
+        "value": [42.0],
+        "source": ["raw"],
+    }))
+    pit.apply_transform(spec, allow_experimental=True)
+    assert pit.get_snapshot("REVISION_MEAN", pd.Timestamp("2024-01-03", tz="UTC")).tolist() == [42.0]
+    assert pit.get_snapshot("REVISION_MEAN", pd.Timestamp("2024-01-04", tz="UTC")).tolist() == [2.5]
+
+
 @pytest.mark.parametrize("engine", ["python", "duckdb"])
 def test_revision_path_retains_missing_transitions(pit, engine):
     _inputs(pit)

@@ -93,7 +93,6 @@ class B3HistoricalQuotesDataSource(PublicWebSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for planned in self._discover_links(q):
@@ -102,6 +101,7 @@ class B3HistoricalQuotesDataSource(PublicWebSourceBase):
                 source="b3_quotes",
                 artifact_name=planned.artifact_name,
             )
+            asof_utc = self._asof_utc(q)
             if planned.url.lower().split("?", 1)[0].endswith(".zip"):
                 members = read_zip_members(payload, suffixes=(".txt", ".csv"))
             else:

@@ -84,7 +84,6 @@ class BLSDataSource(PublicWebSourceBase):
             error_message="BLSDataSource requires q.entities with BLS series ids",
         )
         series_ids = list(dict.fromkeys(entity.strip().upper() for entity in entities))
-        asof_utc = self._asof_utc(q)
 
         end_year = q.end.year if q.end is not None else self._now_utc().year
         start_year = q.start.year if q.start is not None else end_year - 9
@@ -95,6 +94,7 @@ class BLSDataSource(PublicWebSourceBase):
             for idx in range(0, len(series_ids), self._chunk_size):
                 chunk = series_ids[idx : idx + self._chunk_size]
                 payload = self._call(chunk, first_year, last_year)
+                asof_utc = self._asof_utc(q)
                 status = payload.get("status", "REQUEST_SUCCEEDED")
                 if status != "REQUEST_SUCCEEDED":
                     raise RuntimeError(f"BLS API request failed: {status}")

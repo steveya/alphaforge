@@ -64,8 +64,6 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
-        snapshot_date = self._snapshot_date(q)
 
         rows = []
         for url, tax_flag in self._discover_links():
@@ -74,6 +72,7 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
                 source="ec_oil_bulletin",
                 artifact_name=Path(url.split("?")[0]).name,
             )
+            asof_utc = self._asof_utc(q)
             frame = parse_xlsx_bytes(payload)
             value_columns = [c for c in frame.columns if "price" in c or "value" in c]
             if not value_columns:
@@ -82,7 +81,7 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
             tmp["date"] = resolved_date_series(
                 frame,
                 [c for c in frame.columns if "date" in c or "week" in c],
-                default_date=snapshot_date,
+                default_date=asof_utc.normalize(),
             )
             tmp["product"] = resolved_text_series(
                 frame,

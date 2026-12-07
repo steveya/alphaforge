@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -186,12 +187,24 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
             )
         ]
 
-        release_times = ensure_utc(
-            coalesce_columns(frame, ["asof_utc", "publication_time_utc", "release_time_utc"])
+        raw_release_times = coalesce_columns(
+            frame, ["asof_utc", "publication_time_utc", "release_time_utc"]
         )
+        release_text = raw_release_times.map(str)
+        release_times = ensure_utc(release_text)
+        has_clock = release_text.str.contains(r"[T\s]\d{1,2}:\d{2}", case=False, na=False)
+        # Excel can decode a date cell as a timezone-naive midnight datetime.
+        workbook_date = raw_release_times.map(
+            lambda value: isinstance(value, datetime)
+            and pd.notna(value)
+            and value.tzinfo is None
+            and value.time() == time.min
+        )
+        date_only = ~has_clock | workbook_date
         release_dates = ensure_date_utc(coalesce_columns(frame, ["publication_date", "release_date"]))
+        release_dates = release_dates.fillna(release_times.where(date_only).dt.normalize())
         date_availability = available_after_release_date(release_dates, timezone="America/New_York")
-        out["asof_utc"] = release_times.fillna(date_availability).fillna(self._now_utc())
+        out["asof_utc"] = release_times.mask(date_only).fillna(date_availability).fillna(self._now_utc())
         return out
 
     def fetch(self, q: Query) -> pd.DataFrame:

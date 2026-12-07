@@ -140,6 +140,28 @@ def test_lag_returns_template_uses_adapter_load_and_local_asof_filter() -> None:
     pd.testing.assert_series_equal(got, expected_lag_1, check_names=True)
 
 
+def test_market_template_excludes_future_revisions_from_legacy_adapter() -> None:
+    class LegacyRevisions(InMemoryMarketAdapter):
+        def fetch(self, query: Query, *, max_staleness=None) -> FetchResult:
+            return FetchResult(self._frame, self.source_name, query.table, True, None)
+
+    observations = pd.DataFrame({
+        "series_key": ["AAA"] * 4,
+        "obs_date": ["2024-01-03", "2024-01-02", "2024-01-03", "2024-01-04"],
+        "asof_utc": ["2024-02-01T15:00Z", "2024-01-02T15:00Z", "2024-01-03T15:00Z", "2024-01-04T15:00Z"],
+        "close": [500.0, 100.0, 110.0, 105.0],
+    })
+    ctx = DataContext.from_adapters(LegacyRevisions(observations))
+    sample = SliceSpec(
+        start=pd.Timestamp("2024-01-02", tz="UTC"),
+        end=pd.Timestamp("2024-01-05", tz="UTC"),
+        entities=["AAA"],
+        asof=pd.Timestamp("2024-01-05", tz="UTC"),
+    )
+    result = LagReturnsTemplate().transform(ctx, {"lags": [1], "return_kind": "simple"}, sample, None)
+    assert np.isclose(result.X.loc[(pd.Timestamp("2024-01-04", tz="UTC"), "AAA")].iloc[0], 0.1)
+
+
 def test_rolling_volatility_template_builds_annualized_shifted_windows() -> None:
     ctx, _ = _ctx()
     template = RollingVolatilityTemplate()

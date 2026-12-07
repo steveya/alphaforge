@@ -148,6 +148,29 @@ def test_cftc_swaps_uses_release_evidence_separately_from_the_week_end() -> None
     assert current["asof_utc"].iloc[-1] == pd.Timestamp("2026-06-10T15:00:00Z")
 
 
+def test_cftc_swaps_distinguishes_a_release_date_from_an_explicit_midnight() -> None:
+    report_url = "https://example.com/report.csv"
+    http = _ArchiveHttpClient({report_url: (
+        b"week_ending,release_time_utc,value\n"
+        b"2025-12-26,2026-01-07T00:00:00Z,41\n"
+        b"2026-01-02,2026-01-07,42\n"
+    )})
+    source = CFTCWeeklySwapsSource(http_client=http, file_urls=[report_url])
+
+    during_release_day = source.fetch(
+        Query(source.TABLE, [], asof="2026-01-07T12:00:00Z")
+    )
+    after_release_day = source.fetch(
+        Query(source.TABLE, [], asof="2026-01-08T05:00:00Z")
+    )
+
+    assert during_release_day["value"].tolist() == [41]
+    assert after_release_day["value"].tolist() == [41, 42]
+    assert after_release_day["asof_utc"].tolist() == list(pd.to_datetime([
+        "2026-01-07T00:00:00Z", "2026-01-08T05:00:00Z",
+    ]))
+
+
 def test_cftc_swaps_archive_page_without_tabular_exports_fails_explicitly() -> None:
     archive_url = "https://example.com/archives"
     http = _ArchiveHttpClient({archive_url: b'<a href="/node/123">2026 Report</a>'})

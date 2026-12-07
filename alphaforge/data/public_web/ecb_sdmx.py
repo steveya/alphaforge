@@ -100,7 +100,6 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -108,6 +107,7 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
             error_message="ECBSDMXDataSource requires q.entities registry keys",
         ):
             df = self._call(cfg, q)
+            asof_utc = self._asof_utc(q)
             if "key" in df and df["key"].nunique() > 1:
                 raise ValueError(f"ECB entity {entity!r} must select one series")
             period_col = (

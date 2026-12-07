@@ -75,8 +75,12 @@ def _coerce_market_frame(
             f"{sorted(missing)}"
         )
 
+    cutoff = pd.to_datetime(slice.asof, utc=True) if slice.asof is not None else None
     if result.is_pit and "asof_utc" in frame:
-        frame = frame.sort_values("asof_utc", key=lambda values: pd.to_datetime(values, utc=True, format="mixed"), kind="stable")
+        frame["asof_utc"] = pd.to_datetime(frame["asof_utc"], utc=True, format="mixed")
+        if cutoff is not None:
+            frame = frame[frame["asof_utc"] <= cutoff]
+        frame = frame.sort_values("asof_utc", kind="stable", na_position="first")
     frame = frame.loc[:, ["obs_date", "series_key", price_col]].copy()
     frame["ts_utc"] = pd.to_datetime(frame["obs_date"], utc=True, format="mixed")
     frame["entity_id"] = frame["series_key"].astype(str)
@@ -86,14 +90,14 @@ def _coerce_market_frame(
         frame = frame[frame["ts_utc"] >= pd.to_datetime(slice.start, utc=True)]
     if slice.end is not None:
         frame = frame[frame["ts_utc"] <= pd.to_datetime(slice.end, utc=True)]
-    if slice.asof is not None:
-        frame = frame[frame["ts_utc"] <= pd.to_datetime(slice.asof, utc=True)]
+    if cutoff is not None:
+        frame = frame[frame["ts_utc"] <= cutoff]
     if slice.entities is not None:
         allowed = {str(entity) for entity in slice.entities}
         frame = frame[frame["entity_id"].isin(allowed)]
 
-    out = frame.set_index(["ts_utc", "entity_id"])[[price_col]].sort_index()
-    return out[~out.index.duplicated(keep="last")]
+    out = frame.set_index(["ts_utc", "entity_id"])[[price_col]]
+    return out[~out.index.duplicated(keep="last")].sort_index()
 
 
 def _compute_returns(prices: pd.Series, *, return_kind: str) -> pd.Series:

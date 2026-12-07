@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
 
 import pandas as pd
 
@@ -51,15 +51,49 @@ def _maybe_sort(df: pd.DataFrame, sort_index: bool) -> pd.DataFrame:
     return df.sort_index() if sort_index else df
 
 
-def _evaluation_times(times, cal: TradingCalendar, grid) -> pd.DatetimeIndex:
-    """Map daily midnight labels to closes; preserve explicit intraday instants."""
-    times = pd.DatetimeIndex(pd.to_datetime(times, utc=True))
-    daily = isinstance(grid, str) and grid.lower() in {"b", "sessions", "daily"}
-    if daily and len(times):
-        return pd.DatetimeIndex([
-            cal.session_close_utc(t) if t == t.normalize() else t for t in times
-        ])
-    return times
+_EvaluationFrame = TypeVar("_EvaluationFrame", pd.DataFrame, pd.Series)
+
+
+def _align_evaluation_index(
+    values: _EvaluationFrame, cal: TradingCalendar, grid: object,
+) -> _EvaluationFrame:
+    """Align daily labels and retain the original support of each input."""
+    index = values.index
+    if isinstance(index, pd.MultiIndex):
+        if index.nlevels != 2:
+            raise ValueError("Evaluation panels must have two index levels.")
+        timestamp_level: str | int
+        entity_level: str | int
+        if "ts_utc" in index.names and "entity_id" in index.names:
+            timestamp_level, entity_level = "ts_utc", "entity_id"
+        else:
+            # Older templates used positional (timestamp, entity) indexes.
+            timestamp_level, entity_level = 0, 1
+        timestamps = index.get_level_values(timestamp_level)
+    else:
+        timestamps = index
+    times = pd.DatetimeIndex(pd.to_datetime(timestamps, utc=True))
+    aligned_times = times
+    if isinstance(grid, str) and grid.lower() in {"b", "sessions", "daily"}:
+        labels = times[times == times.normalize()].unique()
+        if len(labels):
+            closes = {label: cal.session_close_utc(label) for label in labels}
+            aligned_times = pd.DatetimeIndex(times.map(lambda time: closes.get(time, time)))
+
+    if isinstance(index, pd.MultiIndex):
+        aligned_index = pd.MultiIndex.from_arrays(
+            [aligned_times, index.get_level_values(entity_level)],
+            names=["ts_utc", "entity_id"],
+        )
+    else:
+        aligned_index = aligned_times
+    result = values.set_axis(aligned_index)
+    if aligned_times is not times and aligned_index.has_duplicates:
+        # Prefer an explicit close to a midnight label for the same output cell.
+        explicit = times == aligned_times
+        shadowed = ~explicit & aligned_index.isin(aligned_index[explicit])
+        result = result.iloc[~shadowed]
+    return result
 
 
 def _join_feature_frames(
@@ -286,13 +320,8 @@ def build_dataset(
             pass
 
         # Normalize before composing families, preserving each family's row support.
-        if ff.X is not None and not ff.X.empty:
-            times = _evaluation_times(ff.X.index.get_level_values("ts_utc"), cal, s.grid)
-            ff.X = ff.X.copy()
-            ff.X.index = pd.MultiIndex.from_arrays(
-                [times, ff.X.index.get_level_values("entity_id")],
-                names=["ts_utc", "entity_id"],
-            )
+        if ff.X is not None and len(ff.X.index):
+            ff.X = _align_evaluation_index(ff.X, cal, s.grid)
         else:
             columns = ff.X.columns if ff.X is not None else []
             ff.X = pd.DataFrame(index=full_index[:0], columns=columns)
@@ -313,23 +342,16 @@ def build_dataset(
 
     # Ensure y is a Series with MultiIndex [ts_utc, entity_id]
     if isinstance(y, pd.Series):
+        y = _align_evaluation_index(y, cal, target_slice.grid)
         if y.index.nlevels == 1:
-            times = _evaluation_times(y.index, cal, target_slice.grid)
             expanded = pd.MultiIndex.from_product(
-                [times, list(spec.universe.entities)],
+                [y.index, entities],
                 names=["ts_utc", "entity_id"],
             )
             y = pd.Series(
-                y.values.repeat(len(spec.universe.entities)),
+                y.values.repeat(len(entities)),
                 index=expanded,
                 name=y.name,
-            )
-        else:
-            times = _evaluation_times(y.index.get_level_values("ts_utc"), cal, target_slice.grid)
-            y = y.copy()
-            y.index = pd.MultiIndex.from_arrays(
-                [times, y.index.get_level_values("entity_id")],
-                names=["ts_utc", "entity_id"],
             )
         # Reindex y to the full evaluation index, then optionally emit debug logs
         y = y.reindex(full_index)

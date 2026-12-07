@@ -54,8 +54,6 @@ class EurexStatsDailySource(TabularDocumentSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
-        snapshot_date = self._snapshot_date(q)
 
         tables = self._read_html_tables(
             url=self._stats_url,
@@ -63,12 +61,13 @@ class EurexStatsDailySource(TabularDocumentSourceBase):
             artifact_name=Path(self._stats_url.split("?")[0]).name or "market_stats.html",
         )
         rows: list[pd.DataFrame] = []
+        asof_utc = self._asof_utc(q)
         for table in candidate_tables(tables, any_of=("volume", "open_interest", "openinterest")):
             out = pd.DataFrame(index=table.index)
             out["date"] = resolved_date_series(
                 table,
                 ["date", "trading_day"],
-                default_date=snapshot_date,
+                default_date=asof_utc.normalize(),
             )
             out["product_group"] = resolved_text_series(
                 table,

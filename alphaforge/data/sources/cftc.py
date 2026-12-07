@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Mapping, Optional
+from uuid import uuid4
 
 import duckdb
 import pandas as pd
@@ -68,10 +69,11 @@ class CFTCAdapter(SourceAdapterBase):
         self._raw_fetcher = fetchers.get("cot.tff")
         self.datasets = frozenset(fetchers)
         self._cache: CacheLayer | None = None
+        if cache_conn is not None and cache_namespace is None:
+            cache_conn = duckdb.connect()
+            cache_namespace = f"{self.source_name}:instance:{uuid4().hex}"
         self.cache_namespace = cache_namespace
-        if cache_conn is not None:
-            if cache_namespace is None:
-                raise ValueError("Injected CFTC fetchers require cache_namespace when caching")
+        if cache_conn is not None and cache_namespace is not None:
             self._cache = CacheLayer(cache_conn, namespace=cache_namespace)
 
     def describe(self, dataset: str) -> DatasetContract:

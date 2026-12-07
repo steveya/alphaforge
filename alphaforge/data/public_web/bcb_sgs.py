@@ -56,11 +56,11 @@ class BCBSGSDataSource(PublicWebSourceBase):
             q,
             error_message="BCBSGSDataSource requires q.entities with SGS codes",
         )
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for code in codes:
             df = self._call(code, q)
+            asof_utc = self._asof_utc(q)
             if "data" not in df.columns or "valor" not in df.columns:
                 continue
             dates = pd.to_datetime(

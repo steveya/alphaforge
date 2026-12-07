@@ -1,13 +1,11 @@
 # Adapter acquisition and PIT contracts
 
-**Status:** Local implementation and validation complete; uncommitted, not landed
+**Status:** Implementation and historical validation record
 **Date:** 2026-09-16
 **Tracking:** User-approved follow-up to the September repository review
 
-This document records the approved adapter design work alongside
-`draft__pit-review-remediation.md`. It is not an active or mirrored Linear
-queue. Automatic approval review rejected the earlier external issue creation;
-no ticket IDs, external statuses or synchronization are inferred here.
+This document records the adapter design work alongside
+`draft__pit-review-remediation.md`. The release roadmap tracks follow-on work.
 
 ## Objective
 
@@ -85,14 +83,9 @@ cached rows into durable history.
   named routing, descriptor inspection, ordered batches, empty selectors,
   explicit cache policy, market-series extraction and both timestamp/date
   durable ingestion examples without contacting providers.
-- Full mypy validation passed with no issues in 149 source files using
-  `/private/tmp/alphaforge-adapter-validation/bin/python -m mypy --no-incremental alphaforge`.
-  That temporary virtual environment uses the miniforge system packages plus
-  the already-declared `types-pytz` development dependency installed only under
-  `/private/tmp`; no user or project environment was changed.
-- Root integration and independent review are complete, including regression
-  coverage for three follow-up concerns. The working tree remains uncommitted.
-- Root integration owns the final validation and landing decision.
+- Full mypy validation passed with no issues in 149 source files in a temporary
+  environment with the declared development dependencies.
+- Independent review added regression coverage for three follow-up concerns.
 
 ## Migration and completion criteria
 

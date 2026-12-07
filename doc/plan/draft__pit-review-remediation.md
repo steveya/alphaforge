@@ -1,12 +1,7 @@
 # PIT review remediation
 
-Status: Local implementation complete on `codex/pit-review-remediation`;
-final integrated validation is recorded below. Changes are uncommitted.
-Tracking audit date: 2026-09-11. Live Linear backlog was read; no matching open
-issue covered these findings. Automatic approval review rejected issue creation
-because it would disclose repository findings externally without explicit user
-authorization. This document tracks local work only and does not claim any
-Linear status changes.
+Status: Implementation and historical validation record.
+Tracking audit date: 2026-09-11. The release roadmap tracks follow-on work.
 
 ## Objective and scope
 
@@ -47,9 +42,7 @@ interactions. Do not pick migration-shim removal tickets as substitute work.
 - Record migration effects and any cache rebuild needs in `migration_note.md`.
 - Review the combined diff, record final checks and any remaining limitations.
 
-Local completion means all requested fixes and checks are complete and ready
-for review. It is not a claim of a merged change or a completed Linear ticket.
-External tracking and landing remain separate from this local handoff.
+The validation below records the checks performed during remediation.
 
 ## Finding disposition
 

@@ -75,7 +75,6 @@ class IBGESidraDataSource(RegistryApiSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -83,6 +82,7 @@ class IBGESidraDataSource(RegistryApiSourceBase):
             error_message="IBGESidraDataSource requires q.entities registry keys",
         ):
             data = self._call(cfg)
+            asof_utc = self._asof_utc(q)
             for row in data:
                 period = row.get("D3C") or row.get("Mês (Código)")
                 value = row.get("V")

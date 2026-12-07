@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPRedirectHandler
 from zipfile import ZipFile
 
 import pandas as pd
@@ -251,6 +252,30 @@ def test_http_extends_query_and_isolates_request_body_and_headers(tmp_path, monk
     assert requests[1].get_method() == "POST"
     for path in (tmp_path / "example").glob("*.json.json"):
         assert "alice" not in path.read_text() and "bob" not in path.read_text()
+
+
+def test_http_does_not_forward_credentials_on_redirect(tmp_path, monkeypatch):
+    def download(request, timeout):
+        assert request.get_header("Username") == "test-user"
+        assert request.get_header("Password") == "test-password"
+        redirected = HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://other.example.org/resource"
+        )
+        assert redirected is not None
+        assert not redirected.has_header("Username")
+        assert not redirected.has_header("Password")
+        assert redirected.get_header("Accept") == "text/csv"
+        return BytesIO(b"response")
+
+    monkeypatch.setattr("alphaforge.data.public_web.http.urlopen", download)
+    client = CachedHttpClient(cache_dir=tmp_path, retries=1)
+    assert client.get_bytes(
+        url="https://example.org/table",
+        source="example",
+        artifact_name="table.csv",
+        data=b"table=sample",
+        headers={"username": "test-user", "password": "test-password", "Accept": "text/csv"},
+    ) == b"response"
 
 
 def test_xlsx_sheet_selection_accepts_generators():

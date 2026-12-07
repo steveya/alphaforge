@@ -4,9 +4,10 @@
 not justify a dedicated adapter package but still need stable schemas,
 deterministic normalization, and point-in-time-safe `asof_utc` handling.
 
-Latest-only exports without release evidence use the loader's retrieval time
-as a conservative availability bound. A historical `Query.asof` excludes those
-rows. The source's observation dates still apply to `start` and `end`.
+Latest-only exports without release evidence use the time the loader receives
+or reads the response as a conservative availability bound. A historical
+`Query.asof` before that read excludes those rows. The source's observation
+dates still apply to `start` and `end`.
 
 These public-web loaders are part of the legacy/raw-loader `DataSource`
 surface. They remain supported because the public-web pack has not been fully

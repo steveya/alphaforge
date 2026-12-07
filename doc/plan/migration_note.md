@@ -56,10 +56,8 @@ Each entry should include:
 
 ### 2026-09-16 — adapter acquisition contracts (local, pending landing)
 
-- Tracking: user-approved follow-up to the September review. The local
-  implementation checklist is `draft__adapter-pit-contracts.md`; it is not a
-  mirrored Linear queue. Earlier issue creation was rejected by automatic
-  approval review, so no external ticket or landed status is implied.
+- The [adapter acquisition review record](draft__adapter-pit-contracts.md)
+  documents the implementation checklist and validation.
 - `DatasetContract` and `DataContext.describe(...)` make supported columns,
   query semantics, temporal guarantees and optional operations inspectable.
   Described adapters reject unsupported query options before acquisition;
@@ -72,7 +70,8 @@ Each entry should include:
   manifests and invalidation. Legacy databases upgrade into namespace
   `"default"` without relabeling providers. Configured built-in namespaces
   refetch old rows because the old configuration cannot be inferred. Injected
-  sources/fetchers used with a cache require an explicit `cache_namespace`.
+  CFTC and DTCC sources use an instance-local cache without an explicit
+  `cache_namespace`. Supply a stable namespace to reuse it across instances.
 - Register several configurations of one provider through `named_adapters`;
   choose the alias through `source=` or `default_sources`. Results retain the
   provider name in `source` and the registration alias in `adapter_name`.
@@ -104,9 +103,8 @@ Each entry should include:
 
 ### 2026-09-11 — review remediation (local, pending landing)
 
-- Tracking: user-directed September review; local progress is recorded in
-  `draft__pit-review-remediation.md`. Linear issue creation was rejected by
-  automatic approval review; no ticket status is implied here.
+- The [September review record](draft__pit-review-remediation.md) describes
+  the defects and regression coverage.
 - PIT derived series now record invalidating null revisions and revision-path
   calculations retain pre-window history. Existing materialized histories are
   not automatically repaired: rerun their transform, pipeline or graph over the

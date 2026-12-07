@@ -140,6 +140,51 @@ def test_feature_and_target_timestamps_align_consistently(multiindex, grid, time
     pd.testing.assert_index_equal(artifact.X.index, artifact.y.index)
 
 
+@pytest.mark.parametrize("mixed_output", ["feature", "target_series", "target_panel"])
+def test_daily_alignment_prefers_explicit_close_over_same_session_label(mixed_output):
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    closes = pd.to_datetime(["2021-01-04T16:00Z", "2021-01-05T16:00Z"])
+    # Place the label after the explicit close so precedence cannot depend on row order.
+    mixed = closes.insert(1, pd.Timestamp("2021-01-04T00:00Z"))
+    feature_times = mixed if mixed_output == "feature" else closes
+    target_times = mixed if mixed_output != "feature" else closes
+    feature_index = pd.MultiIndex.from_product(
+        [feature_times, ["AAA"]], names=["ts_utc", "entity_id"],
+    )
+    target_index = target_times if mixed_output == "target_series" else pd.MultiIndex.from_product(
+        [target_times, ["AAA"]], names=["ts_utc", "entity_id"],
+    )
+    feature_values = [1., -1., 2.] if mixed_output == "feature" else [1., 2.]
+    target_values = [10., -10., 20.] if mixed_output != "feature" else [10., 20.]
+    feature = pd.DataFrame({"f": feature_values}, index=feature_index)
+    target = pd.Series(target_values, index=target_index)
+
+    artifact = build_dataset(ctx, _fixed_spec([feature], target), persist=False)
+
+    assert artifact.X["f"].tolist() == [1., 2.]
+    assert artifact.y.tolist() == [10., 20.]
+    pd.testing.assert_index_equal(artifact.X.index, artifact.y.index)
+
+
+@pytest.mark.parametrize("names", [["date", "entity_id"], [None, None]])
+def test_target_alignment_accepts_legacy_two_level_index_names(names):
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    closes = pd.to_datetime(["2021-01-04T16:00Z", "2021-01-05T16:00Z"])
+    features = pd.DataFrame(
+        {"f": [1., 2.]},
+        index=pd.MultiIndex.from_product([closes, ["AAA"]], names=["ts_utc", "entity_id"]),
+    )
+    target = pd.Series(
+        [10., 20.],
+        index=pd.MultiIndex.from_product([closes, ["AAA"]], names=names),
+    )
+
+    artifact = build_dataset(ctx, _fixed_spec([features], target), persist=False)
+
+    assert artifact.y.tolist() == [10., 20.]
+    pd.testing.assert_index_equal(artifact.X.index, artifact.y.index)
+
+
 @pytest.mark.parametrize("policy", ["keep", "drop_if_any_nan"])
 def test_empty_feature_preserves_schema_and_missingness(policy):
     ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
@@ -170,6 +215,21 @@ def test_join_composes_source_rows_before_evaluation_grid(join):
         assert pd.isna(artifact.X.iloc[0]["a"])
     else:
         assert artifact.X.iloc[0]["a"] == 1.
+
+
+def test_inner_join_preserves_explicit_row_support_of_zero_column_frame():
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    closes = pd.to_datetime(["2021-01-04T16:00Z", "2021-01-05T16:00Z"])
+    index = pd.MultiIndex.from_product([closes, ["AAA"]], names=["ts_utc", "entity_id"])
+    feature = pd.DataFrame({"f": [1., 2.]}, index=index)
+    feature_without_columns = pd.DataFrame(index=index[1:])
+    target = pd.Series([10., 20.], index=index)
+
+    spec = _fixed_spec([feature, feature_without_columns], target, join="inner")
+    artifact = build_dataset(ctx, spec, persist=False)
+
+    assert pd.isna(artifact.X.iloc[0]["f"])
+    assert artifact.X.iloc[1]["f"] == 2.
 
 
 def test_midnight_event_timestamps_are_preserved():

@@ -175,6 +175,10 @@ cache entries for different cutoffs are isolated. When `start` is omitted,
 the default week is anchored to the earlier of the observation end and the
 availability window. Cache misses refresh the underlying DTCC HTTP listing and
 report files. Injected sources own any caching below the adapter.
+The canonical adapter requires an event report or file dissemination timestamp
+for each contribution to a daily aggregate. Missing or date-only timestamp
+evidence fails acquisition. The raw loader can still use retrieval-time
+availability for exploratory reads.
 
 `start` and `end` bound the canonical `obs_date` inclusively. For CFTC, the
 adapter translates report-date bounds to the raw loader's publication-date
@@ -217,10 +221,11 @@ older data fresh.
 `CacheLayer(conn, namespace="...")` isolates observations, acquisitions,
 freshness and manifests for one configured source. Its read-only `namespace`
 property exposes that identity without changing provider labels. Built-in
-adapters derive stable namespaces where the configuration is known. When
-injecting a CFTC fetcher or a DTCC source/callable with caching enabled, provide
-an explicit `cache_namespace` that changes whenever the data configuration
-changes. A routing alias and a cache namespace serve different purposes.
+adapters derive stable namespaces where the configuration is known. An injected
+CFTC fetcher or DTCC source/callable uses an instance-local in-memory cache when
+given a cache connection without a namespace. To reuse acquisitions across
+instances, provide an explicit `cache_namespace` that changes whenever the data
+configuration changes.
 
 Opening an older cache migrates its existing rows into the `"default"`
 namespace. They remain readable through a default `CacheLayer`; configured

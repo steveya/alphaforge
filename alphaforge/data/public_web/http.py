@@ -7,8 +7,17 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Mapping, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.error import HTTPError
+from urllib.parse import SplitResult, urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+_CREDENTIAL_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie", "username", "password", "token", "x-api-key",
+})
+
+def _endpoint(parsed: SplitResult) -> str:
+    host = parsed.netloc.rsplit("@", 1)[-1]
+    return parsed._replace(netloc=host, query="", fragment="").geturl()
 
 
 class CachedHttpClient:
@@ -87,7 +96,7 @@ class CachedHttpClient:
         payload = self._download_with_retry(full_url, data=data, headers=headers)
         self._write_cache_file(path, payload)
         metadata = {
-            "url": parsed._replace(query="", fragment="").geturl(),
+            "url": _endpoint(parsed),
             "cached_at_epoch": time.time(),
         }
         self._write_cache_file(path.with_suffix(path.suffix + ".json"), json.dumps(metadata).encode())
@@ -111,7 +120,12 @@ class CachedHttpClient:
         last_error: Exception | None = None
         for attempt in range(1, self.retries + 1):
             try:
-                req = Request(url, data=data, headers={"User-Agent": self.user_agent, **(headers or {})})
+                req = Request(url, data=data, headers={"User-Agent": self.user_agent})
+                for name, value in (headers or {}).items():
+                    if name.lower() in _CREDENTIAL_HEADERS:
+                        req.add_unredirected_header(name, value)
+                    else:
+                        req.add_header(name, value)
                 with urlopen(req, timeout=self.timeout_seconds) as resp:
                     return resp.read()
             except Exception as exc:
@@ -120,5 +134,5 @@ class CachedHttpClient:
                     time.sleep(self.backoff_seconds * attempt)
         if last_error is None:
             raise RuntimeError("download failed with unknown error")
-        endpoint = urlsplit(url)._replace(query="").geturl()
-        raise RuntimeError(f"download failed for {endpoint}: {last_error}") from last_error
+        reason = f"HTTP {last_error.code}" if isinstance(last_error, HTTPError) else type(last_error).__name__
+        raise RuntimeError(f"download failed for {_endpoint(urlsplit(url))}: {reason}") from None

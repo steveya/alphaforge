@@ -42,3 +42,23 @@ def test_lch_infers_metric_from_the_actual_value_column() -> None:
     assert result["value"].tolist() == [321]
     assert result["metric"].tolist() == ["trades"]
     assert result["entity_id"].tolist() == ["credit.cds.cdx.trades.lch"]
+
+
+def test_lch_recovers_td_header_without_optional_html_parser(monkeypatch) -> None:
+    def missing_parser(*args, **kwargs):
+        raise ImportError("Optional HTML parser is unavailable")
+
+    monkeypatch.setattr("alphaforge.data.public_web.parsing.pd.read_html", missing_parser)
+    html = (
+        b"<table><tr><td>Date</td><td>Volume</td></tr>"
+        b"<tr><td>2026-02-02</td><td>1000</td></tr></table>"
+    )
+    source = LCHCDSClearDailySource(
+        volumes_url="https://example.com/stats.html",
+        http_client=FakeHttpClient({"stats.html": html}),
+    )
+
+    result = source.fetch(Query(source.TABLE, ["metric"]))
+
+    assert result["value"].tolist() == [1000]
+    assert result["metric"].tolist() == ["volume"]

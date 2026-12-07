@@ -12,6 +12,7 @@ import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, cast
+from uuid import uuid4
 
 import duckdb
 import pandas as pd
@@ -47,7 +48,7 @@ _DEFAULT_RAW_COLUMNS = (
 
 def _cache_namespace(
     *, source_name: str, source: DataSource | None, source_kwargs: dict[str, Any],
-    cache_conn: duckdb.DuckDBPyConnection | None, explicit: str | None,
+    explicit: str | None,
     default_asset_codes: tuple[str, ...] | None = None,
 ) -> str | None:
     if explicit is not None:
@@ -57,8 +58,6 @@ def _cache_namespace(
         for key in ("http_client", "list_provider", "artifact_provider", "now_fn")
     )
     if injected:
-        if cache_conn is not None:
-            raise ValueError("Injected DTCC sources require cache_namespace when caching")
         return None
     config = {
         "source": source_name,
@@ -117,10 +116,11 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
     ) -> None:
         self._source = source
         self._cache: CacheLayer | None = None
+        if cache_conn is not None and cache_namespace is None:
+            cache_conn = duckdb.connect()
+            cache_namespace = f"{self.source_name}:instance:{uuid4().hex}"
         self.cache_namespace = cache_namespace
-        if cache_conn is not None:
-            if cache_namespace is None:
-                raise ValueError("Injected DTCC sources require cache_namespace when caching")
+        if cache_conn is not None and cache_namespace is not None:
             self._cache = CacheLayer(cache_conn, namespace=cache_namespace)
 
     def describe(self, dataset: str) -> DatasetContract:
@@ -134,7 +134,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
 
     def _result(
         self, query: Query, frame: pd.DataFrame, *, cached_at: datetime | None = None,
-        acquired: bool = True, failures: tuple[FetchFailure, ...] = (),
+        cache_variant: str = "", acquired: bool = True, failures: tuple[FetchFailure, ...] = (),
     ) -> FetchResult:
         return FetchResult(
             data=self.describe(query.table)._project_result(filter_observations(frame, query), query),
@@ -145,7 +145,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
             failures=failures,
             acquisitions=(AcquisitionMetadata(
                 start=query.start, end=query.end, asof=query.asof, cached_at=cached_at,
-                cache_variant=self._cache_variant(query),
+                cache_variant=cache_variant,
                 cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
             ),) if acquired else (),
         )
@@ -172,6 +172,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
         end: Optional[pd.Timestamp],
         *,
         asof: pd.Timestamp | None = None,
+        planning_time: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
         query = Query(
             table=self._raw_table_for_dataset(dataset),
@@ -183,20 +184,27 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
         # Acquisitions on an adapter cache miss must fetch new provider bytes.
         # Injected legacy sources supply their own acquisition policy.
         if type(self._source) is dtcc_ppd.DTCCPPDSource:
-            return self._source.fetch(query, force=True)
+            return self._source.fetch(
+                query, force=True, require_release_evidence=True, _planning_time=planning_time,
+            )
         return self._source.fetch(query)
 
-    def _cache_variant(self, query: Query) -> str:
-        if type(self._source) is not dtcc_ppd.DTCCPPDSource:
+    def _planning_time(self) -> pd.Timestamp | None:
+        if type(self._source) is dtcc_ppd.DTCCPPDSource:
+            return self._source._now_utc()
+        return None
+
+    def _cache_variant(self, query: Query, planning_time: pd.Timestamp | None) -> str:
+        if planning_time is None:
             return ""
         cutoff = query.asof.isoformat() if query.asof is not None else "latest"
-        variant = f"daily-archive:v2:{cutoff}"
+        variant = f"daily-archive:v3:{cutoff}"
         if query.start is None:
             # The loader anchors its default week to the earlier of observation
             # end and the availability window. Similar end bounds can select
             # different weeks and therefore cannot necessarily share coverage.
             anchor = min(
-                instant for instant in (self._source._now_utc(), query.end, query.asof)
+                instant for instant in (planning_time, query.end, query.asof)
                 if instant is not None
             )
             variant += f":default-week:{anchor.date()}"
@@ -216,9 +224,10 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
         dataset = query.table
         self.describe(dataset).validate_query(query)
         resolved = resolve_fetch_policy(policy, max_staleness)
-        variant = self._cache_variant(query)
         if query.entities is not None and not query.entities:
             return self._result(query, pd.DataFrame(columns=_COLUMNS), acquired=False)
+        planning_time = self._planning_time()
+        variant = self._cache_variant(query, planning_time)
         if self._cache is not None:
             cached = self._cache.lookup_fetch(
                 query=query, source=self.source_name, is_pit=True,
@@ -226,11 +235,13 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
             )
             if cached is not None:
                 frame, cached_at = cached
-                return self._result(query, frame, cached_at=cached_at)
+                return self._result(query, frame, cached_at=cached_at, cache_variant=variant)
 
         try:
             if variant:
-                raw_df = self._raw_fetch(dataset, query.start, query.end, asof=query.asof)
+                raw_df = self._raw_fetch(
+                    dataset, query.start, query.end, asof=query.asof, planning_time=planning_time,
+                )
             else:
                 raw_df = self._raw_fetch(dataset, query.start, query.end)
         except Exception as exc:
@@ -254,7 +265,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
                 variant=variant,
             )
 
-        return self._result(query, pit_df)
+        return self._result(query, pit_df, cache_variant=variant)
 
     def prefetch(
         self,
@@ -271,8 +282,12 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
             end=pd.Timestamp(asof_range[1]) if asof_range else None,
         )
 
+        planning_time = self._planning_time()
         try:
-            raw_df = self._raw_fetch(dataset, coverage.start, coverage.end)
+            if planning_time is None:
+                raw_df = self._raw_fetch(dataset, coverage.start, coverage.end)
+            else:
+                raw_df = self._raw_fetch(dataset, coverage.start, coverage.end, planning_time=planning_time)
         except Exception as exc:
             raise DataFetchError(self.source_name, dataset, "Provider acquisition failed") from exc
         pit_df = filter_observations(self._to_pit(dataset, raw_df), coverage)
@@ -283,7 +298,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
                 query=coverage,
                 source=self.source_name,
                 is_pit=True,
-                variant=self._cache_variant(coverage),
+                variant=self._cache_variant(coverage, planning_time),
             )
             manifest = self._cache.get_manifest(dataset=dataset, source=self.source_name)
             if manifest is not None:
@@ -332,7 +347,7 @@ class DTCCAdapter(DTCCPPDAdapterBase):
     ) -> None:
         namespace = _cache_namespace(
             source_name=self.source_name, source=source, source_kwargs=source_kwargs,
-            cache_conn=cache_conn, explicit=cache_namespace,
+            explicit=cache_namespace,
         )
         resolved_source = _build_dtcc_source(
             source=source,
@@ -363,7 +378,7 @@ class _FilteredDTCCPPDAdapter(DTCCPPDAdapterBase):
     ) -> None:
         namespace = _cache_namespace(
             source_name=self.source_name, source=source, source_kwargs=source_kwargs,
-            cache_conn=cache_conn, explicit=cache_namespace,
+            explicit=cache_namespace,
             default_asset_codes=self.default_asset_codes,
         )
         resolved_source = _build_dtcc_source(

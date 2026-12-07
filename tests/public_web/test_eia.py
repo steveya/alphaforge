@@ -56,6 +56,22 @@ def test_eia_pages_month_end_range_and_uses_only_the_requested_value() -> None:
     assert client.params[1]["data[]"] == ["price"]
 
 
+def test_eia_rejects_duplicate_observations_across_pages() -> None:
+    class OverlappingPages:
+        def get_bytes(self, *, url, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            offset = int(params.get("offset", [0])[0])
+            return json.dumps({"response": {"total": 2, "data": [
+                {"period": "2020-01-01", "series": "RWTC", "value": 100 + offset},
+            ]}}).encode()
+
+    source = EIADataSource(api_key="k", http_client=OverlappingPages())
+    query = Query(source.TABLE, ["value"], entities=["EIA:CRUDE:WTI:SPOT_D"])
+
+    with pytest.raises(ValueError, match="duplicate observation date"):
+        source.fetch(query)
+
+
 @pytest.mark.parametrize(("entity", "route", "series"), [
     ("EIA:CRUDE:WTI:SPOT_D", "petroleum/pri/spt", "RWTC"),
     ("EIA:GASOLINE:US:W", "petroleum/pri/gnd", "EMM_EPMR_PTE_NUS_DPG"),

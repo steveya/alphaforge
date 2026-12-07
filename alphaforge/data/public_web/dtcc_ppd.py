@@ -182,7 +182,7 @@ class DTCCPPDSource(PublicWebSourceBase):
                     raw_dissem = row.get("dissemDTM")
                     dissem = (
                         pd.to_datetime(raw_dissem, errors="coerce", utc=True)
-                        if isinstance(raw_dissem, str)
+                        if isinstance(raw_dissem, str) and re.search(r"[Tt\s]\d{1,2}:\d{2}", raw_dissem)
                         else pd.NaT
                     )
                     file_date = self._extract_file_date(file_name)
@@ -242,7 +242,7 @@ class DTCCPPDSource(PublicWebSourceBase):
         raw = pd.concat(parts, ignore_index=True)
         events = self._normalize_events(raw)
         identified = events["trade_id"].notna() & events["reported_at_utc"].notna()
-        identity_columns = events.columns.drop("asof_utc")
+        identity_columns = events.columns.drop(["asof_utc", "_has_release_evidence"])
         repeated = events.duplicated(subset=identity_columns, keep=False)
         identified_copies = events.loc[identified & repeated].sort_values("asof_utc", kind="stable")
         duplicate_copies = identified_copies.duplicated(subset=identity_columns)
@@ -332,11 +332,14 @@ class DTCCPPDSource(PublicWebSourceBase):
         out["cleared"] = cleared.isin({"1", "true", "yes", "y"})
 
         file_available_at = ensure_utc(coalesce_columns(raw, ["_dtcc_file_available_at"]))
-        reported_at = out["reported_at_utc"]
+        reported_at = out["reported_at_utc"].where(
+            reported_raw.astype("string").str.contains(r"[Tt\s]\d{1,2}:\d{2}", na=False)
+        )
         available_at = reported_at.where(
             file_available_at.isna() | (reported_at >= file_available_at),
             file_available_at,
         )
+        out["_has_release_evidence"] = available_at.notna()
         out["asof_utc"] = available_at.fillna(self._now_utc())
 
         asset_norm = (
@@ -403,12 +406,15 @@ class DTCCPPDSource(PublicWebSourceBase):
         )
         return daily
 
-    def fetch(self, q: Query, *, force: bool = False) -> pd.DataFrame:
+    def fetch(
+        self, q: Query, *, force: bool = False, require_release_evidence: bool = False,
+        _planning_time: pd.Timestamp | None = None,
+    ) -> pd.DataFrame:
         if q.table not in {self.EVENTS_TABLE, self.DAILY_TABLE}:
             raise ValueError(f"Unknown table: {q.table}")
 
         schema = self._schema(q.table)
-        now_utc = self._now_utc()
+        now_utc = self._now_utc() if _planning_time is None else _planning_time
         load_end = q.end or now_utc
         if q.table == self.DAILY_TABLE:
             # Later cumulative reports can contain earlier executions.
@@ -422,13 +428,23 @@ class DTCCPPDSource(PublicWebSourceBase):
 
         if q.table == self.EVENTS_TABLE:
             return self._finalize(
-                events,
+                events.drop(columns="_has_release_evidence"),
                 q=q,
                 schema=schema,
                 time_col="ts_utc",
                 entity_col="entity_id",
                 sort_by=[],
             )
+
+        if require_release_evidence:
+            event_dates = ensure_date_utc(events["ts_utc"])
+            in_window = event_dates.notna()
+            if q.start is not None:
+                in_window &= event_dates >= q.start
+            if q.end is not None:
+                in_window &= event_dates <= q.end
+            if (in_window & ~events["_has_release_evidence"]).any():
+                raise ValueError("DTCC daily observations require a report or file release timestamp")
 
         if q.asof is not None:
             events = events.loc[events["asof_utc"] <= q.asof]

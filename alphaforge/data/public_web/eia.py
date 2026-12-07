@@ -102,7 +102,6 @@ class EIADataSource(RegistryApiSourceBase):
         if not self._api_key:
             raise ValueError("EIA API key required via EIA_API_KEY or constructor arg")
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -117,16 +116,21 @@ class EIADataSource(RegistryApiSourceBase):
                 raise ValueError(f"EIA entity {entity!r} must select one data column")
             value_column = value_columns[0]
             provider_rows = self._call(cfg, q, value_column=value_column)
+            asof_utc = self._asof_utc(q)
             series = {row["series"] for row in provider_rows if row.get("series") is not None}
             if len(series) > 1:
                 raise ValueError(f"EIA entity {entity!r} must select one series")
             requested_series = params.get("facets[series][]")
             if isinstance(requested_series, str) and series - {requested_series}:
                 raise ValueError(f"EIA returned a different series for entity {entity!r}")
+            observed_dates: set[pd.Timestamp] = set()
             for row in provider_rows:
                 date = self._parse_date(str(row.get("period", "")))
                 if date is None or pd.isna(date):
                     continue
+                if date in observed_dates:
+                    raise ValueError(f"EIA entity {entity!r} has duplicate observation date {date}")
+                observed_dates.add(date)
                 rows.append(
                     {
                         "date": date,

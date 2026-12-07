@@ -8,6 +8,8 @@ This page mirrors release notes from [`CHANGELOG.md`](https://github.com/steveya
 - Fixed late-report DTCC daily aggregation and cache isolation by cutoff, strict adapter projection and normalized row identities, and microsecond PIT persistence checks.
 - Fixed First Rate CSV validation, DST-sensitive session grids, and roll selection. Artifact publication restores prior files when replacement fails.
 - Declared the HTTP dependency used by the FRED and Tiingo adapters for clean installs.
+- Applied historical cutoffs after acquisition and before selecting market revisions. Kept unproven DTCC timestamps out of canonical PIT results and kept authentication headers on the original HTTP request.
+- Preserved injected adapter calls through instance-local caches, and resolved collisions between session labels and explicit closes during dataset alignment.
 
 - Added declared adapter query/result contracts, explicit `FetchPolicy`, configured cache namespaces, and `named_adapters` routing for multiple configurations of one provider. Legacy `max_staleness` thresholds keep their warn-only behavior; older caches migrate into the default namespace.
 - Extended `FetchResult` with result kind, release/snapshot basis, precision, requested entities, failures and acquisition provenance. Series extraction requires an entity choice for ambiguous results and prevents reusing a selected snapshot as another vintage.
