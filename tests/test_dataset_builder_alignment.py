@@ -122,6 +122,16 @@ def _fixed_spec(features, target, *, grid="B", policy="keep", join="outer"):
     )
 
 
+def test_nonempty_feature_requires_entity_level():
+    calendar = TradingCalendar("XNYS", tz="UTC")
+    ctx = DataContext(sources={}, calendars={"XNYS": calendar}, store=None)
+    dates = pd.DatetimeIndex(["2021-01-04", "2021-01-05"], tz="UTC")
+    spec = _fixed_spec([pd.DataFrame({"feature": [1.0, 2.0]}, index=dates)],
+                       pd.Series([1.0, 2.0], index=dates))
+    with pytest.raises(ValueError, match="timestamp and entity levels"):
+        build_dataset(ctx, spec, persist=False)
+
+
 @pytest.mark.parametrize("multiindex", [False, True])
 @pytest.mark.parametrize("grid,times", [
     ("B", ["2021-01-04T00:00:00Z", "2021-01-05T00:00:00Z"]),

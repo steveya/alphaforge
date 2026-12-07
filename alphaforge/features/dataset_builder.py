@@ -321,6 +321,8 @@ def build_dataset(
 
         # Normalize before composing families, preserving each family's row support.
         if ff.X is not None and len(ff.X.index):
+            if not isinstance(ff.X.index, pd.MultiIndex):
+                raise ValueError("Feature indexes must contain timestamp and entity levels.")
             ff.X = _align_evaluation_index(ff.X, cal, s.grid)
         else:
             columns = ff.X.columns if ff.X is not None else []

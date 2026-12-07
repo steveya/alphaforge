@@ -237,10 +237,17 @@ def test_builtin_dtcc_prefetch_uses_one_window_clock_across_midnight():
 
 
 @pytest.mark.parametrize("report_time", ["", "2025-01-02"])
-def test_builtin_dtcc_does_not_promote_retrieval_or_date_labels_to_release_time(report_time):
+@pytest.mark.parametrize("inherited_fetch", [False, True])
+def test_builtin_dtcc_does_not_promote_retrieval_or_date_labels_to_release_time(
+    report_time, inherited_fetch,
+):
     from alphaforge import DataContext
     from alphaforge.data.contracts import DataFetchError
+    from alphaforge.data.public_web.dtcc_ppd import DTCCPPDSource
     from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    class ConfiguredDTCCSource(DTCCPPDSource):
+        pass
 
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
@@ -249,12 +256,14 @@ def test_builtin_dtcc_does_not_promote_retrieval_or_date_labels_to_release_time(
             "execution_timestamp,reported_at,asset_class,product,currency,tenor,trade_id\n"
             f"2025-01-02T13:00Z,{report_time},rates,swap,usd,5y,1\n",
         )
-    adapter = DTCCAdapter(
+    source_type = ConfiguredDTCCSource if inherited_fetch else DTCCPPDSource
+    source = source_type(
         asset_codes=("IR",),
         list_provider=lambda *_: [{"fileName": "report_2025_01_02.zip"}],
         artifact_provider=lambda _: buffer.getvalue(),
         now_fn=lambda: pd.Timestamp("2025-01-06T00:00Z"),
     )
+    adapter = DTCCAdapter(source=source)
     ctx = DataContext.from_adapters(adapter)
     with pytest.raises(DataFetchError) as err:
         ctx.load("dtcc.ppd", columns=["value"], start="2025-01-02", end="2025-01-02")

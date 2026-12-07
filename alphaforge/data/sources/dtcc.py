@@ -183,16 +183,22 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
         )
         # Acquisitions on an adapter cache miss must fetch new provider bytes.
         # Injected legacy sources supply their own acquisition policy.
-        if type(self._source) is dtcc_ppd.DTCCPPDSource:
-            return self._source.fetch(
+        native = self._native_source()
+        if native is not None:
+            return native.fetch(
                 query, force=True, require_release_evidence=True, _planning_time=planning_time,
             )
         return self._source.fetch(query)
 
-    def _planning_time(self) -> pd.Timestamp | None:
-        if type(self._source) is dtcc_ppd.DTCCPPDSource:
-            return self._source._now_utc()
+    def _native_source(self) -> DTCCPPDSource | None:
+        source = self._source
+        if isinstance(source, dtcc_ppd.DTCCPPDSource) and type(source).fetch is dtcc_ppd.DTCCPPDSource.fetch:
+            return source
         return None
+
+    def _planning_time(self) -> pd.Timestamp | None:
+        source = self._native_source()
+        return source._now_utc() if source is not None else None
 
     def _cache_variant(self, query: Query, planning_time: pd.Timestamp | None) -> str:
         if planning_time is None:

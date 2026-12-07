@@ -14,6 +14,10 @@ storage, and First Rate artifacts, feature alignment, and trading calendars.
 | Derived invalidations could erase another producer's values. | Track the producer of previous output when generating invalidations. Tests cover observation paths, expression graphs, revision paths, and an intervening competing write. |
 | Dataset alignment could collide across midnight labels and explicit closes, reject older target index names, or drop valid row support from zero-column inputs. | Keep explicit close rows on collisions, accept older two-level indexes, and align by row support. Tests cover feature, target, and composition entry points. |
 
+Delta review also checked that subclasses inheriting the built-in DTCC fetch
+retain the release-evidence guard and that nonempty feature frames without an
+entity level fail explicitly. Both cases have focused regressions.
+
 The release roadmap covers immutable cache acquisition clocks, atomic
 publication of whole PIT runs, and pinned replay after same-release corrections
 or fitted-state collisions. Daily timestamp grids interpret UTC midnight as a

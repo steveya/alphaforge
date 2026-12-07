@@ -178,7 +178,8 @@ report files. Injected sources own any caching below the adapter.
 The canonical adapter requires an event report or file dissemination timestamp
 for each contribution to a daily aggregate. Missing or date-only timestamp
 evidence fails acquisition. The raw loader can still use retrieval-time
-availability for exploratory reads.
+availability for exploratory reads. A custom loader that overrides the raw
+fetch method is responsible for supplying release-backed `asof_utc` values.
 
 `start` and `end` bound the canonical `obs_date` inclusively. For CFTC, the
 adapter translates report-date bounds to the raw loader's publication-date
