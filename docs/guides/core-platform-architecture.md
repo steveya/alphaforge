@@ -42,8 +42,42 @@ The canonical data-loading path is adapter-first:
 - `DataContext.fetch_many(...)`
 - `DataContext.load(...)`
 
+`describe(dataset)` returns a `DatasetContract`: columns, accepted query
+semantics, result kind, availability precision and basis, and optional
+operations. Context routing validates described queries and results. Register
+multiple configurations of a provider with `named_adapters`; the routing alias
+is recorded separately from the provider's source name.
+
+`Query` describes which observations to request. `FetchPolicy` describes cache
+reuse, freshness and whether partial acquisition is acceptable. These axes
+remain separate: requesting a historical cutoff does not imply a refresh, and
+an expired cache entry does not change a query's cutoff. Namespaced caches keep
+configured sources apart and reuse only acquisitions with sufficient recorded
+coverage. Legacy `max_staleness` retains its warn-and-return meaning except for
+the zero threshold, which forces a refresh.
+
+`FetchResult` distinguishes ordinary observations, one selected snapshot and
+release-backed revisions. It records requested entities, failures and the
+requested slices contributing fresh or cached data. A legacy `is_pit=True`
+flag alone does not prove release history. FRED's selected snapshot and date
+precision therefore remain distinct from timestamp-precision DTCC releases or
+date-precision CFTC publication labels.
+
+Acquisition caches and durable PIT history have separate write paths.
+`ingest_fetch_result(...)` explicitly promotes complete release-backed revisions
+into `PITAccessor`. It rejects snapshots, partial results and undeclared
+guarantees before writing, preserves timestamp availability, and requires an
+explicit `date_availability="next_day"` policy for date-only releases. That
+policy uses the following UTC midnight and retains the source date in lineage.
+Fetching or warming the cache alone never promotes rows into durable history.
+
 `DataSource` and `DataContext.sources` remain for raw-loader and migration
-scenarios, but they are not the long-term public direction.
+scenarios, but they are not the long-term public direction. Older custom
+adapters without a descriptor remain callable with their default fetch
+signature; they do not acquire new temporal guarantees by doing so. Unsupported
+prefetch and entity discovery raise `UnsupportedOperationError` rather than
+returning a success-shaped empty result. See the [data sources guide](data-sources.md)
+for migration details and cache policy examples.
 
 ## Layer 4: Dataset algebra and research UX
 
@@ -91,6 +125,9 @@ Use the canonical side for new work:
 | Temporal semantics | `alphaforge.time.*` | `alphaforge.pit.release_rules`, `alphaforge.pit.missingness` |
 | PIT ref queries | `snapshot_ref(...)`, `revisions_ref(...)` | `get_snapshot_ref(...)`, `get_revision_timeline_ref(...)` |
 | Data loading | adapter-backed `DataContext.fetch/load/fetch_many` | `DataContext.sources`, `fetch_panel(...)`, raw `DataSource` routing |
+| Configured provider routing | `named_adapters`, with explicit source selection or defaults | one implicit registration per provider |
+| Cache policy | `FetchPolicy` | warn-only `max_staleness` thresholds |
+| Acquired-result ingestion | `ingest_fetch_result(...)` after declared release guarantees | hand-built conversion; raw strict PIT upserts remain supported |
 | PIT adapter bridge | source-adapter path | `SourceAdapterPITCompat` |
 | PIT ingestion strictness | `"error"`, `"warn"`, `"coerce"` | boolean `strict=True/False` |
 

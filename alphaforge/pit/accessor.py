@@ -86,10 +86,10 @@ def to_utc_naive(value):
     if value is None:
         return None
     if isinstance(value, pd.Series):
-        ts = pd.to_datetime(value, utc=True)
+        ts = pd.to_datetime(value, utc=True, format="mixed")
         return ts.dt.tz_convert("UTC").dt.tz_localize(None)
     if isinstance(value, pd.Index):
-        ts = pd.to_datetime(value, utc=True)
+        ts = pd.to_datetime(value, utc=True, format="mixed")
         return ts.tz_convert("UTC").tz_localize(None)
     ts = pd.Timestamp(value)
     if ts.tzinfo is None:
@@ -104,15 +104,27 @@ def to_utc_aware(value):
     if value is None:
         return None
     if isinstance(value, pd.Series):
-        ts = pd.to_datetime(value)
-        return ts.dt.tz_localize("UTC") if ts.dt.tz is None else ts.dt.tz_convert("UTC")
+        return pd.to_datetime(value, utc=True, format="mixed")
     if isinstance(value, pd.Index):
-        ts = pd.to_datetime(value)
-        return ts.tz_localize("UTC") if ts.tz is None else ts.tz_convert("UTC")
+        return pd.to_datetime(value, utc=True, format="mixed")
     ts = pd.Timestamp(value)
     if ts.tzinfo is None:
         return ts.tz_localize("UTC")
     return ts.tz_convert("UTC")
+
+
+def _inclusive_lower_bound(value: pd.Timestamp | None) -> pd.Timestamp | None:
+    # Binding a pandas Timestamp through DuckDB drops sub-microsecond digits.
+    # For a >= predicate, advance to the first representable stored timestamp.
+    return to_utc_naive(value).ceil("us") if value is not None else None
+
+
+def _register_dataframe(conn: duckdb.DuckDBPyConnection, name: str, frame: pd.DataFrame) -> None:
+    # DuckDB 2 requires previous results to be consumed before registering a view.
+    complete = getattr(conn, "complete", None)
+    if complete is not None:
+        complete()
+    conn.register(name, frame)
 
 
 def ensure_pit_table(conn: duckdb.DuckDBPyConnection) -> None:
@@ -315,17 +327,21 @@ def _coerce_pit_observations(df: pd.DataFrame) -> pd.DataFrame:
         if col not in out.columns:
             raise PITContractError(f"Missing required columns: {sorted({col})}")
 
-    out["obs_date"] = pd.to_datetime(out["obs_date"], errors="coerce", utc=True)
-    out["asof_utc"] = pd.to_datetime(out["asof_utc"], errors="coerce", utc=True)
+    out["obs_date"] = pd.to_datetime(out["obs_date"], errors="coerce", utc=True, format="mixed")
+    out["asof_utc"] = pd.to_datetime(out["asof_utc"], errors="coerce", utc=True, format="mixed")
     if "release_time_utc" in out.columns:
         out["release_time_utc"] = pd.to_datetime(
-            out["release_time_utc"], errors="coerce", utc=True
+            out["release_time_utc"], errors="coerce", utc=True, format="mixed"
         )
     if "ingested_utc" in out.columns:
         out["ingested_utc"] = pd.to_datetime(out["ingested_utc"], errors="coerce", utc=True)
 
     # Null required rows after coercion are irrecoverable and removed deterministically.
     out = out.dropna(subset=required)
+
+    if "release_time_utc" in out.columns:
+        release = out["release_time_utc"]
+        out.loc[out["asof_utc"] < release, "asof_utc"] = release
 
     # Drop PIT-future rows (obs date known after its as-of timestamp).
     out = out[out["obs_date"] <= out["asof_utc"]]
@@ -595,6 +611,9 @@ class PITAccessor:
         normalized = _normalize_datetime_columns(
             incoming, ["obs_date", "asof_utc", "release_time_utc", "ingested_utc"]
         )
+        for column in ("obs_date", "asof_utc", "release_time_utc"):
+            if column in normalized and normalized[column].dt.nanosecond.fillna(0).ne(0).any():
+                raise PITValidationError(f"{column} must be representable in microseconds")
         if "ingested_utc" not in normalized.columns:
             normalized["ingested_utc"] = to_utc_naive(pd.Timestamp.now("UTC"))
 
@@ -614,7 +633,7 @@ class PITAccessor:
                 normalized[col] = pd.NA
         normalized = normalized[columns]
 
-        self.conn.register("pit_incoming", normalized)
+        _register_dataframe(self.conn, "pit_incoming", normalized)
         try:
             self.conn.execute(
                 f"""
@@ -683,7 +702,7 @@ class PITAccessor:
             )
 
         asof_ts = to_utc_naive(asof)
-        start_ts = to_utc_naive(start)
+        start_ts = _inclusive_lower_bound(start)
         end_ts = to_utc_naive(end)
         placeholders = ", ".join(["?"] * len(unique_keys))
         filters = [f"series_key IN ({placeholders})", "asof_utc <= ?"]
@@ -740,7 +759,7 @@ class PITAccessor:
         end: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
         asof_ts = to_utc_naive(asof)
-        start_ts = to_utc_naive(start)
+        start_ts = _inclusive_lower_bound(start)
         end_ts = to_utc_naive(end)
 
         filters = ["series_key = ?", "asof_utc <= ?"]
@@ -754,12 +773,13 @@ class PITAccessor:
 
         where_clause = " AND ".join(filters)
         query = f"""
-            SELECT obs_date, source_asof_utc, value
+            SELECT obs_date, source_asof_utc, value, source
             FROM (
                 SELECT
                     obs_date,
                     asof_utc AS source_asof_utc,
                     value,
+                    source,
                     ROW_NUMBER() OVER (
                         PARTITION BY obs_date
                         ORDER BY asof_utc DESC
@@ -786,11 +806,13 @@ class PITAccessor:
         end_asof: pd.Timestamp | None = None,
     ) -> pd.Series:
         obs_ts = to_utc_naive(obs_date)
-        start_ts = to_utc_naive(start_asof)
+        start_ts = _inclusive_lower_bound(start_asof)
         end_ts = to_utc_naive(end_asof)
 
         filters = ["series_key = ?", "obs_date = ?"]
         params: list[object] = [series_key, obs_ts]
+        if obs_ts.nanosecond:
+            filters.append("FALSE")
         if start_ts is not None:
             filters.append("asof_utc >= ?")
             params.append(start_ts)
@@ -825,11 +847,13 @@ class PITAccessor:
         end_asof: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
         obs_ts = to_utc_naive(obs_date)
-        start_ts = to_utc_naive(start_asof)
+        start_ts = _inclusive_lower_bound(start_asof)
         end_ts = to_utc_naive(end_asof)
 
         filters = ["series_key = ?", "obs_date = ?"]
         params: list[object] = [series_key, obs_ts]
+        if obs_ts.nanosecond:
+            filters.append("FALSE")
         if start_ts is not None:
             filters.append("asof_utc >= ?")
             params.append(start_ts)
@@ -883,15 +907,15 @@ class PITAccessor:
             )
 
         req = requests.copy()
-        req["obs_date"] = pd.to_datetime(req["obs_date"], utc=True, errors="coerce")
-        if "start_asof" in req.columns:
-            req["start_asof"] = pd.to_datetime(req["start_asof"], utc=True, errors="coerce")
-        else:
-            req["start_asof"] = pd.NaT
-        if "end_asof" in req.columns:
-            req["end_asof"] = pd.to_datetime(req["end_asof"], utc=True, errors="coerce")
-        else:
-            req["end_asof"] = pd.NaT
+        for column in ("obs_date", "start_asof", "end_asof"):
+            if column not in req:
+                req[column] = pd.NaT
+                continue
+            raw = req[column]
+            parsed = pd.to_datetime(raw, utc=True, format="mixed", errors="coerce")
+            if (raw.notna() & parsed.isna()).any():
+                raise PITContractError(f"Revision path requests contain an invalid {column}")
+            req[column] = parsed
         req = req.dropna(subset=["request_id", "series_key", "obs_date"]).copy()
         if req.empty:
             return pd.DataFrame(
@@ -911,7 +935,7 @@ class PITAccessor:
         normalized["obs_date"] = to_utc_naive(normalized["obs_date"])
         normalized["start_asof"] = to_utc_naive(normalized["start_asof"])
         normalized["end_asof"] = to_utc_naive(normalized["end_asof"])
-        self.conn.register("pit_revision_path_requests", normalized)
+        _register_dataframe(self.conn, "pit_revision_path_requests", normalized)
         try:
             df = self.conn.execute(
                 f"""
@@ -1242,7 +1266,7 @@ class PITAccessor:
         params: list[object] = [series_key, to_utc_naive(asof)]
         if start is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(start))
+            params.append(_inclusive_lower_bound(start))
         if end is not None:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end))
@@ -1505,13 +1529,13 @@ class PITAccessor:
 
         if start_obs is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(start_obs))
+            params.append(_inclusive_lower_bound(start_obs))
         if end_obs is not None:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end_obs))
         if start_asof is not None:
             filters.append("asof_utc >= ?")
-            params.append(to_utc_naive(start_asof))
+            params.append(_inclusive_lower_bound(start_asof))
         if end_asof is not None:
             filters.append("asof_utc <= ?")
             params.append(to_utc_naive(end_asof))
@@ -1833,13 +1857,13 @@ class PITAccessor:
 
         if start_obs is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(start_obs))
+            params.append(_inclusive_lower_bound(start_obs))
         if end_obs is not None:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end_obs))
         if start_asof is not None:
             filters.append("asof_utc >= ?")
-            params.append(to_utc_naive(start_asof))
+            params.append(_inclusive_lower_bound(start_asof))
         if end_asof is not None:
             filters.append("asof_utc <= ?")
             params.append(to_utc_naive(end_asof))
@@ -1914,13 +1938,13 @@ class PITAccessor:
 
         if start_obs is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(start_obs))
+            params.append(_inclusive_lower_bound(start_obs))
         if end_obs is not None:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end_obs))
         if start_asof is not None:
             filters.append("asof_utc >= ?")
-            params.append(to_utc_naive(start_asof))
+            params.append(_inclusive_lower_bound(start_asof))
         if end_asof is not None:
             filters.append("asof_utc <= ?")
             params.append(to_utc_naive(end_asof))
@@ -1957,7 +1981,7 @@ class PITAccessor:
             params: list[object] = [*unique_keys]
             if start is not None:
                 filters.append("asof_utc >= ?")
-                params.append(to_utc_naive(start))
+                params.append(_inclusive_lower_bound(start))
             if end is not None:
                 filters.append("asof_utc <= ?")
                 params.append(to_utc_naive(end))
@@ -1984,6 +2008,79 @@ class PITAccessor:
             return pd.date_range(start=start_ts, end=end_ts, freq=calendar_freq, tz="UTC")
 
         raise PITContractError("mode must be one of {'event', 'calendar'}.")
+
+    def _include_snapshot_invalidations(
+        self,
+        rows: pd.DataFrame,
+        *,
+        output_series_key: str,
+        asof_values: pd.DatetimeIndex,
+        start_obs: pd.Timestamp | None,
+        end_obs: pd.Timestamp | None,
+        source: str,
+        lineage_by_asof: Mapping[pd.Timestamp, str],
+    ) -> pd.DataFrame:
+        """Persist missing transitions without emitting initial warm-up nulls."""
+        if len(asof_values) == 0:
+            return rows
+
+        # A bounded/incremental run can invalidate a value written by an earlier run.
+        prior = self._get_snapshot_rows_with_source_asof(
+            output_series_key,
+            asof_values[0] - pd.Timedelta(microseconds=1),
+            start=start_obs,
+            end=end_obs,
+        )
+        live_obs = set(prior.loc[prior["source"].eq(source) & prior["value"].notna(), "obs_date"])
+        # Source upserts can correct an already materialized vintage. Keep its
+        # existing output keys (including invalidations) so replay is idempotent
+        # even when the corrected calculation produces no rows at that vintage.
+        stored = self._fetch_revision_rows(
+            series_key=output_series_key,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            start_asof=asof_values[0],
+            end_asof=asof_values[-1],
+        )
+        owned = stored["source"].eq(source).fillna(False)
+        stored_obs_by_asof = {
+            pd.Timestamp(asof): set(group["obs_date"])
+            for asof, group in stored.loc[owned].groupby("asof_utc", sort=False)
+        }
+        other_obs_by_asof = {
+            pd.Timestamp(asof): set(group["obs_date"])
+            for asof, group in stored.loc[~owned].groupby("asof_utc", sort=False)
+        }
+        current_obs_by_asof = {
+            pd.Timestamp(asof): set(group.loc[group["value"].notna(), "obs_date"])
+            for asof, group in rows.groupby("asof_utc", sort=False)
+        }
+        missing_rows: list[dict[str, object]] = []
+        for asof in sorted(set(asof_values) | other_obs_by_asof.keys()):
+            other_obs = other_obs_by_asof.get(asof, set())
+            live_obs.difference_update(other_obs)
+            if asof not in lineage_by_asof:
+                continue
+            current_obs = current_obs_by_asof.get(asof, set())
+            previous_obs = live_obs | stored_obs_by_asof.get(asof, set())
+            for obs_date in sorted(previous_obs - current_obs):
+                missing_rows.append(
+                    {
+                        "series_key": output_series_key,
+                        "obs_date": obs_date,
+                        "asof_utc": asof,
+                        "value": float("nan"),
+                        "source": source,
+                        "meta_json": lineage_by_asof[asof],
+                    }
+                )
+            live_obs = current_obs
+
+        if not missing_rows:
+            return rows
+        missing = pd.DataFrame(missing_rows)
+        combined = pd.concat([rows, missing], ignore_index=True) if not rows.empty else missing
+        return combined.sort_values(["asof_utc", "obs_date"]).reset_index(drop=True)
 
     def _build_obs_path_rows(
         self,
@@ -2015,6 +2112,7 @@ class PITAccessor:
                 end_asof=end_asof,
             )
         chunks: list[pd.DataFrame] = []
+        lineage_by_asof: dict[pd.Timestamp, str] = {}
 
         start_obs_utc = to_utc_aware(start_obs) if start_obs is not None else None
         end_obs_utc = to_utc_aware(end_obs) if end_obs is not None else None
@@ -2031,6 +2129,14 @@ class PITAccessor:
                         f"series_key={series_key}, source_asof={effective}, output_asof={asof}"
                     )
                 source_asof_by_series[series_key] = effective
+
+            lineage_by_asof[asof] = self._lineage_meta(
+                transform_id=transform_id,
+                spec=spec,
+                engine_resolution=engine_resolution,
+                source_asof=source_asof_by_series.get(spec.input_series_key),
+                source_asof_by_series=source_asof_by_series,
+            )
 
             if spec.op == "binary":
                 right_series_key = str(spec.sanitized_params().get("right_series_key", "")).strip()
@@ -2355,11 +2461,22 @@ class PITAccessor:
                 )
             )
 
-        if not chunks:
-            return pd.DataFrame(
+        rows = (
+            pd.concat(chunks, ignore_index=True)
+            if chunks
+            else pd.DataFrame(
                 columns=["series_key", "obs_date", "asof_utc", "value", "source", "meta_json"]
             )
-        return pd.concat(chunks, ignore_index=True)
+        )
+        return self._include_snapshot_invalidations(
+            rows,
+            output_series_key=spec.output_series_key,
+            asof_values=asof_values,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            source=f"pit_transform:{transform_id}",
+            lineage_by_asof=lineage_by_asof,
+        )
 
     def _fetch_revision_rows(
         self,
@@ -2375,20 +2492,20 @@ class PITAccessor:
 
         if start_obs is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(start_obs))
+            params.append(_inclusive_lower_bound(start_obs))
         if end_obs is not None:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end_obs))
         if start_asof is not None:
             filters.append("asof_utc >= ?")
-            params.append(to_utc_naive(start_asof))
+            params.append(_inclusive_lower_bound(start_asof))
         if end_asof is not None:
             filters.append("asof_utc <= ?")
             params.append(to_utc_naive(end_asof))
 
         where_clause = " AND ".join(filters)
         query = f"""
-            SELECT obs_date, asof_utc, value
+            SELECT obs_date, asof_utc, value, source
             FROM {_PIT_TABLE}
             WHERE {where_clause}
             ORDER BY obs_date, asof_utc
@@ -2417,7 +2534,8 @@ class PITAccessor:
             series_key=spec.input_series_key,
             start_obs=start_obs,
             end_obs=end_obs,
-            start_asof=start_asof,
+            # Window operators need history before the requested output watermark.
+            start_asof=None,
             end_asof=end_asof,
         )
         if raw.empty:
@@ -2427,6 +2545,15 @@ class PITAccessor:
 
         start_asof_utc = to_utc_aware(start_asof) if start_asof is not None else None
         end_asof_utc = to_utc_aware(end_asof) if end_asof is not None else None
+        source = f"pit_transform:{transform_id}"
+        stored = self._fetch_revision_rows(
+            series_key=spec.output_series_key,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            start_asof=None,
+            end_asof=end_asof,
+        )
+        stored_by_obs = {obs: group for obs, group in stored.groupby("obs_date", sort=False)}
 
         chunks: list[pd.DataFrame] = []
         for obs_date, group in raw.groupby("obs_date", dropna=False):
@@ -2439,7 +2566,27 @@ class PITAccessor:
                 timeline,
                 spec,
                 engine=engine_resolution.engine_used,
-            ).dropna()
+            )
+            # Retain invalidations after the first defined revision, including when
+            # that first value precedes the requested output window. A source
+            # correction can also invalidate an already stored initial revision.
+            keep = transformed.notna().cummax()
+            if obs_date in stored_by_obs:
+                existing = stored_by_obs[obs_date]
+                owned = existing["source"].eq(source).fillna(False)
+                others = pd.DatetimeIndex(existing.loc[~owned, "asof_utc"])
+                if len(others):
+                    # A competing value ends our ownership until this transform
+                    # produces another defined value for the observation.
+                    defined = transformed.notna()
+                    ownership = pd.concat([
+                        pd.Series(False, index=others),
+                        pd.Series(True, index=transformed.index[defined]),
+                    ])
+                    ownership = ownership.loc[~ownership.index.duplicated(keep="last")].sort_index()
+                    keep = ownership.reindex(transformed.index, method="ffill", fill_value=False)
+                keep |= transformed.index.isin(existing.loc[owned, "asof_utc"])
+            transformed = transformed[keep]
             if transformed.empty:
                 continue
 
@@ -2462,7 +2609,7 @@ class PITAccessor:
                         "obs_date": [obs_date] * len(transformed),
                         "asof_utc": transformed.index,
                         "value": transformed.to_numpy(),
-                        "source": [f"pit_transform:{transform_id}"] * len(transformed),
+                        "source": source,
                         "meta_json": [meta_json] * len(transformed),
                     }
                 )
@@ -3184,6 +3331,7 @@ class PITAccessor:
         start_obs_utc = to_utc_aware(start_obs) if start_obs is not None else None
         end_obs_utc = to_utc_aware(end_obs) if end_obs is not None else None
         chunks: list[pd.DataFrame] = []
+        lineage_by_asof: dict[pd.Timestamp, str] = {}
 
         for asof in asof_values:
             source_asof_by_series: dict[str, pd.Timestamp] = {}
@@ -3205,6 +3353,11 @@ class PITAccessor:
                     end=end_obs,
                 )
 
+            lineage_by_asof[asof] = self._expression_lineage_meta(
+                graph_id=graph_id,
+                node=node,
+                source_asof_by_series=source_asof_by_series,
+            )
             transformed = _evaluate_expression_series(
                 node.expression,
                 env,
@@ -3239,11 +3392,22 @@ class PITAccessor:
                 )
             )
 
-        if not chunks:
-            return pd.DataFrame(
+        rows = (
+            pd.concat(chunks, ignore_index=True)
+            if chunks
+            else pd.DataFrame(
                 columns=["series_key", "obs_date", "asof_utc", "value", "source", "meta_json"]
             )
-        return pd.concat(chunks, ignore_index=True)
+        )
+        return self._include_snapshot_invalidations(
+            rows,
+            output_series_key=node.output_series_key,
+            asof_values=asof_values,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            source=f"pit_expr_graph:{graph_id}:{node.name}",
+            lineage_by_asof=lineage_by_asof,
+        )
 
     def explain_expression_graph(
         self,
@@ -3617,13 +3781,13 @@ class PITAccessor:
         params: list[object] = [series_key]
         if start_obs is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(start_obs))
+            params.append(_inclusive_lower_bound(start_obs))
         if end_obs is not None:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end_obs))
         if start_asof is not None:
             filters.append("asof_utc >= ?")
-            params.append(to_utc_naive(start_asof))
+            params.append(_inclusive_lower_bound(start_asof))
         if end_asof is not None:
             filters.append("asof_utc <= ?")
             params.append(to_utc_naive(end_asof))

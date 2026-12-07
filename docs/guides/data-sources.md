@@ -17,19 +17,12 @@ The unified data layer provides a single `SourceAdapter` protocol for all data
 sources, whether they serve PIT macro data, market OHLCV, or bulk positioning
 data. Key components:
 
-- **`SourceAdapter`** — protocol that every adapter implements (`fetch`, `prefetch`, `list_entities`)
-- **`SourceAdapterBase`** — mixin with default `fetch_many` (iterates); unsupported `prefetch` raises `UnsupportedOperationError`
-- **`CacheLayer`** — DuckDB-backed cache with separate PIT and market observation tables
-- **`FetchResult`** — unified return type with `data`, `source`, `dataset`, `is_pit`, `cached_at`
-
-Dataset descriptors are optional for legacy adapters. Adapters that implement
-`describe(dataset)` opt into query and result validation; their returned frames
-must contain exactly the requested columns plus observation identity columns.
-Empty column selections request the entire declared schema. Availability-aware
-identities include `asof_utc`, even when it is not listed as a data column.
-Date-precision snapshots and revisions use UTC-day cutoffs; timestamp precision
-retains exact cutoffs. See the [source-adapter API](../api/source-adapters.md)
-for the explicit policy and partial-result support boundary.
+- **`SourceAdapter`** — declares datasets through `describe` and loads them through `fetch` / `fetch_many`
+- **`DatasetContract`** — supported columns, query options, temporal guarantees and optional operations
+- **`SourceAdapterBase`** — default iterative `fetch_many`; unsupported optional operations raise `UnsupportedOperationError`
+- **`CacheLayer`** — DuckDB-backed acquisitions and observation summaries, isolated by configured-source namespace
+- **`FetchPolicy`** — cache reuse, freshness and partial-failure policy, separate from query meaning
+- **`FetchResult`** — frame plus temporal guarantees, failures and acquisition provenance
 
 ### Registering adapters
 
@@ -59,9 +52,27 @@ either:
 Alphaforge no longer guesses by taking the first registered adapter for an
 ambiguous dataset.
 
+Use `named_adapters` to register multiple configurations of one provider:
+
+```python
+price_ctx = DataContext.from_adapters(
+    named_adapters={
+        "prices_adjusted": TiingoAdapter(api_key="...", use_adjusted=True),
+        "prices_raw": TiingoAdapter(api_key="...", use_adjusted=False),
+    },
+    default_sources={"market.ohlcv": "prices_adjusted"},
+)
+```
+
+The names are routing aliases: `source="prices_raw"` selects that configured
+instance. `result.source` continues to identify the provider (`"tiingo"`).
+Results fetched through the context record the routing alias in `adapter_name`.
+
 ### Fetching data
 
 ```python
+from alphaforge.data.query import Query
+
 # Happy-path single-table load
 result = ctx.load(
     "market.ohlcv",
@@ -76,8 +87,8 @@ result.source # "tiingo"
 # Canonical batch fetch preserves input order and lets adapters optimize
 results = ctx.fetch_many(
     [
-        Query(table="market.ohlcv", entities=["SPY"], start=start, end=end),
-        Query(table="macro.fred", entities=["GDP"], start=start, end=end),
+        Query(table="market.ohlcv", columns=["close"], entities=["SPY"], start=start, end=end),
+        Query(table="macro.fred", columns=["value"], entities=["GDP"], start=start, end=end),
     ]
 )
 ```
@@ -85,6 +96,245 @@ results = ctx.fetch_many(
 `fetch_many(...)` groups queries by the resolved adapter and delegates through
 the adapter batch contract, so cache-aware sources can optimize multi-query
 loads without changing the caller surface.
+
+### Query validation and capabilities
+
+Inspect a dataset before choosing an operation:
+
+```python
+contract = ctx.describe("market.ohlcv")
+contract.columns
+contract.result_kind
+contract.supports_asof
+contract.supports_prefetch
+contract.entity_discovery
+```
+
+`start` and `end` bound `obs_date` inclusively; inverted bounds are rejected.
+Dates and timezone-naive timestamps are interpreted as UTC, and a plain date
+cutoff means midnight at its start. `entities=[]` selects no rows, while
+`entities=None` requests an available universe only when the adapter supports
+that operation. FRED and Tiingo require explicit entities. Empty `columns`
+requests all available columns; identity columns remain in projected results.
+
+Described adapters reject unsupported columns, `asof`, vintage selection and
+grid alignment before acquisition with `UnsupportedQueryError`. The canonical
+provider adapters currently accept only `vintage="latest"`, no `vintage_id`,
+and no `grid`; use analytical PIT and calendar APIs for those operations.
+`DataContext` also validates the returned schema, entity selection, observation
+bounds and cutoff against the descriptor, including empty results.
+
+Optional operations are explicit capabilities. `supports_prefetch=False` and
+`entity_discovery="none"` mean the operation raises `UnsupportedOperationError`.
+`entity_discovery="cached"` describes keys observed in the configured cache,
+not a complete provider catalog. A supported empty acquisition remains a valid
+empty result.
+
+Custom adapters with legacy method signatures accept the default fetch path.
+Passing an explicit policy requires a `policy` keyword on the called operation.
+
+| Adapter | Dataset | Result / availability | `asof` | Prefetch / discovery |
+| --- | --- | --- | --- | --- |
+| `TiingoAdapter` | `market.ohlcv` | observations / none | No | Unsupported |
+| `FREDSourceAdapter` | `macro.fred` | snapshot / snapshot date | Yes | Unsupported |
+| `CFTCAdapter` | configured `cot.tff` / `cot.disagg` fetchers | revisions / release date | Yes | With cache / cached keys |
+| `DTCCAdapter`, `DTCCFXAdapter`, `DTCCIRSAdapter` | `dtcc.ppd`, `dtcc.fx`, `dtcc.irs` respectively | revisions / release timestamp | Yes | With cache / cached keys |
+| `FirstRateFuturesAdapter`, `FirstRateBarsAdapter` | configured local futures / bar datasets | observations / none | No | Unsupported / local catalog |
+
+CFTC release dates use the existing publication-date model; they do not claim
+an exact intraday publication time. Bulk CFTC and DTCC queries support
+`entities=None`, and an empty selector avoids provider acquisition.
+
+Declared adapters retain `series_key` and `obs_date` in every projection.
+Snapshots and revisions also retain `asof_utc`. Request `source` explicitly
+when a CFTC or DTCC result needs row-level source lineage, or pass `columns=[]`
+to include the entire declared schema.
+
+### Cache coverage and refreshes
+
+The built-in adapters reuse a cached acquisition only when it covers the entire
+requested observation interval and uses the same source options. If coverage is
+missing, the adapter fetches the requested interval again. Separate cached
+intervals are not combined to infer that a gap is covered. An omitted bound can
+mean a provider default window, such as DTCC's recent-history default, so it only
+matches another omitted bound on that side. Use explicit bounds when a specific
+historical interval is required.
+
+FRED acquisitions are isolated by their effective as-of date: the underlying
+FRED loader retrieves one selected snapshot, so a later snapshot cannot answer
+an earlier request. Tiingo caches adjusted and unadjusted data separately and
+preserves all OHLCV fields, allowing a later query to request a different column
+projection. CFTC and DTCC retain complete bulk frames, including release times
+and source lineage, and apply `Query.asof` to both fresh and cached results.
+
+The built-in DTCC daily loader aggregates the constituent reports visible at
+the requested cutoff. A later cumulative file can report a trade executed on
+an earlier date. The loader checks the available archive through the relevant
+cutoff and discards executions outside the requested observation window. DTCC
+cache entries for different cutoffs are isolated. When `start` is omitted,
+the default week is anchored to the earlier of the observation end and the
+availability window. Cache misses refresh the underlying DTCC HTTP listing and
+report files. Injected sources own any caching below the adapter.
+The canonical adapter requires an event report or file dissemination timestamp
+for each contribution to a daily aggregate. Missing or date-only timestamp
+evidence fails acquisition. The raw loader can still use retrieval-time
+availability for exploratory reads. A custom loader that overrides the raw
+fetch method is responsible for supplying release-backed `asof_utc` values.
+
+`start` and `end` bound the canonical `obs_date` inclusively. For CFTC, the
+adapter translates report-date bounds to the raw loader's publication-date
+window using the existing three-business-day mapping. `prefetch(asof_range=...)`
+keeps its source date-window convention: publication dates for CFTC and daily
+observation dates for DTCC. Its acquired coverage can serve narrower entity
+queries without downloading the bulk data again.
+
+Choose cache behavior with `FetchPolicy`:
+
+```python
+from datetime import timedelta
+from alphaforge import FetchPolicy
+
+result = ctx.load(
+    "market.ohlcv", columns=["close"], entities=["SPY"],
+    start=start, end=end,
+    policy=FetchPolicy(cache_mode="reuse", max_age=timedelta(hours=6)),
+)
+```
+
+| Policy | Covered cache entry within `max_age` | Entry older than `max_age` |
+| --- | --- | --- |
+| `reuse` (default) | Reuse | Fetch again |
+| `refresh` | Fetch again | Fetch again |
+| `allow_stale` | Reuse | Warn with `StaleDataWarning` and reuse |
+
+`max_age=None` places no age limit on reuse. Negative thresholds are rejected.
+For compatibility, `max_staleness=timedelta(0)` forces a refresh, while a positive
+legacy threshold still warns and returns old data. It does **not** become a
+hard freshness requirement. Supplying both `policy` and `max_staleness` is an
+error.
+
+Refresh writes replace matching observation identities and invalidate overlapping acquired
+frames, including older broader requests, so an old snapshot cannot mask a
+refresh. Successful empty responses can also be cached. Each acquired frame
+keeps its own freshness timestamp; fetching a different entity does not make
+older data fresh.
+
+`CacheLayer(conn, namespace="...")` isolates observations, acquisitions,
+freshness and manifests for one configured source. Its read-only `namespace`
+property exposes that identity without changing provider labels. Built-in
+adapters derive stable namespaces where the configuration is known. An injected
+CFTC fetcher or DTCC source/callable uses an instance-local in-memory cache when
+given a cache connection without a namespace. To reuse acquisitions across
+instances, provide an explicit `cache_namespace` that changes whenever the data
+configuration changes.
+
+Opening an older cache migrates its existing rows into the `"default"`
+namespace. They remain readable through a default `CacheLayer`; configured
+adapter namespaces refetch instead of inferring which configuration produced
+old rows. Legacy rows without acquisition coverage also require a refetch.
+Direct `CacheLayer.store` writes invalidate acquired frames for that dataset,
+source and namespace. Observation-table manifests summarize stored identities;
+acquired frames separately preserve full schema, dtypes and fetched interval.
+
+Local First Rate adapters have no acquisition-age timestamp and reject age
+thresholds, including positive legacy `max_staleness`. `FirstRateBarsAdapter`
+supports `refresh` to rediscover local files and clear parsed-file memoization;
+`FirstRateFuturesAdapter` reads its persisted artifacts on each fetch.
+
+### Result meaning and failures
+
+`FetchResult.result_kind` distinguishes three guarantees:
+
+| Kind | Meaning |
+| --- | --- |
+| `observations` | Observed values without declared release history; historical `asof` selection is unsupported. |
+| `snapshot` | One selected vintage; `snapshot_asof` records its cutoff. It cannot reconstruct earlier vintages. |
+| `revisions` | Rows carry release availability. This does not promise every revision in the source's history. |
+
+`availability_basis` distinguishes original or modeled `release` availability
+from a selected `snapshot` date; `availability_precision` is `none`, `date` or
+`timestamp`. The legacy `is_pit` flag alone cannot establish these guarantees.
+FRED returns a date-precision snapshot, so its selected-vintage labels must not
+be treated as original release history.
+
+`requested_entities` records the selection. `failures` contains `FetchFailure`
+records and `complete` is true when no acquisition failed. A complete result
+may be empty; completeness here is about acquisition success, not exhaustive
+historical coverage. FRED, Tiingo, CFTC and DTCC raise `DataFetchError` on provider
+failure by default. Callers that intentionally accept partial data can use
+`FetchPolicy(allow_partial=True)` and inspect each failure's entity, message and
+error type before using the remaining rows.
+
+A failed bulk acquisition produces a failure with `entity=None` in explicit
+partial mode. Failed acquisitions are not cached. Transformation, contract and
+cache-write errors outside the provider acquisition boundary still propagate.
+
+`acquisitions` contains per-entity or bulk `AcquisitionMetadata`. Its bounds
+describe the requested slice contributing to this result; the cache separately
+tracks the original fetched interval. Cache variant and namespace identify the
+configured origin, including fresh acquisitions. `cached_at=None` means no
+acquisition-cache timestamp is recorded; the result-level `cached_at` summarizes
+the oldest reused acquisition.
+Inspect the records when a result combines fresh and cached entities.
+
+### Extracting a PIT series
+
+For a single-series PIT result, `result.as_timeseries(asof=...)` selects the
+entire latest revision visible at the cutoff. A null latest value remains null
+instead of reviving the previous value. Date and timezone-naive cutoffs mean UTC
+(a plain date means midnight at its start); aware cutoffs are compared as UTC
+instants. Fresh and cached frames follow the same rules, including when the
+source supplies timezone-aware release timestamps.
+
+Select an entity explicitly when a result contains more than one:
+
+```python
+prices = result.as_timeseries(entity="SPY", value_column="close")
+```
+
+The default value column is `value`. Observations with explicit result metadata
+reject `asof`; snapshots serve only their own declared cutoff (the same UTC
+date is accepted for date precision). For revisions, supply a cutoff to select
+the historical view; omitting it selects the latest revision in the result.
+Multi-entity ambiguity and duplicate observation dates after selection raise
+errors instead of mixing values.
+
+### Explicit durable PIT ingestion
+
+Fetching and warming the adapter cache do not write durable PIT history. Use
+the separate ingestion boundary when the result declares release semantics:
+
+```python
+import duckdb
+from alphaforge import ingest_fetch_result
+from alphaforge.pit.accessor import PITAccessor
+
+# revision_result was acquired with release/timestamp guarantees.
+pit = PITAccessor(duckdb.connect("history.duckdb"))
+rows_submitted = ingest_fetch_result(pit, revision_result)
+```
+
+`ingest_fetch_result` accepts only complete `revisions` with
+`availability_basis="release"` and a declared precision. It rejects observations,
+snapshots, partial results and legacy results with unknown guarantees before
+writing. Timestamp availability must carry a timezone and is preserved as an
+instant. Date-only release availability requires an explicit conservative
+choice:
+
+```python
+rows_submitted = ingest_fetch_result(
+    pit, date_revision_result, date_availability="next_day",
+)
+```
+
+The default `date_availability="reject"` avoids inventing an intraday release
+time. `"next_day"` makes a date label available at the following UTC midnight
+and records the original date in `meta_json`. An optional `series_key_map`
+must cover all input keys without collisions; otherwise keys are preserved.
+Ingestion validates the full frame before a strict durable write and records
+provider, registration alias, dataset and acquisition provenance. The returned
+count is rows submitted, including idempotent resubmissions, rather than newly
+inserted rows.
 
 ### Compatibility boundary
 
@@ -98,6 +348,15 @@ preferred public API for new code:
 Keep using them only where a loader family has not been migrated to
 `SourceAdapter` yet, or where a raw `PanelFrame` conversion is still required
 internally.
+
+Older custom adapters without `describe` remain callable through default
+`DataContext` fetches, and the original five positional `FetchResult` fields
+remain accepted. `ctx.describe(...)` is unsupported for those adapters until
+they add a descriptor. Their unknown temporal guarantees prevent explicit
+durable ingestion. Add a `policy` parameter before opting those adapters into
+explicit policy calls; default calls keep the old fetch signature. Historical
+non-PIT `FetchResult` instances without a `result_kind` retain their older
+`as_timeseries(asof=...)` behavior without gaining a revision guarantee.
 
 ### Entry-point discovery
 

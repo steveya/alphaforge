@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from datetime import datetime, time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pandas as pd
 
@@ -9,14 +12,17 @@ from alphaforge.data.query import Query
 from .archive import (
     discover_archive_fetches,
     plan_archive_fetches,
-    read_first_zip_member,
+    read_zip_members,
 )
 from .base import PublicWebSourceBase
 from .http import CachedHttpClient
 from .parsing import parse_csv_bytes, parse_xlsx_bytes
 from .schema_helpers import table_schema
+from .tabular import available_after_release_date
 from .utils import (
+    coalesce_columns,
     ensure_date_utc,
+    ensure_utc,
     first_existing,
     make_entity_id,
     to_float,
@@ -35,8 +41,9 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
         cache_dir: str | Path | None = None,
         archive_url: str | None = None,
         file_urls: list[str] | None = None,
+        now_fn: Callable[[], pd.Timestamp] | None = None,
     ) -> None:
-        super().__init__(http_client=http_client, cache_dir=cache_dir)
+        super().__init__(http_client=http_client, cache_dir=cache_dir, now_fn=now_fn)
         self._archive_url = archive_url or self.ARCHIVE_URL
         self._file_urls = file_urls
 
@@ -59,7 +66,7 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
         }
 
     def _discover_file_urls(self, q: Query):
-        if self._file_urls:
+        if self._file_urls is not None:
             return plan_archive_fetches(
                 self._file_urls,
                 years=None,
@@ -72,46 +79,58 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
             artifact_name="archive_index.html",
         )
         html = payload.decode(errors="ignore")
-        years: set[int] = set()
-        if q.start is not None:
-            years.add(q.start.year)
-        if q.end is not None:
-            years.add(q.end.year)
-        return discover_archive_fetches(
+        planned = discover_archive_fetches(
             html,
             base_url=self._archive_url,
             suffixes=(".xlsx", ".xls", ".csv", ".zip"),
-            years=years,
             fallback_artifact_prefix="cftc_swaps_weekly",
         )
+        if not planned:
+            raise RuntimeError(
+                f"CFTC swaps archive {self._archive_url} lists no supported tabular exports. "
+                "Provide normalized report files via file_urls."
+            )
+        # Retain undated links for row-level filtering and leave omitted bounds open.
+        return [
+            entry
+            for entry in planned
+            if entry.year is None
+            or (
+                (q.start is None or entry.year >= q.start.year)
+                and (q.end is None or entry.year <= q.end.year)
+            )
+        ]
 
-    def _read_file(self, planned) -> pd.DataFrame:
-        ext = planned.url.lower().split("?", 1)[0]
+    def _read_file(self, planned) -> list[pd.DataFrame]:
+        path = urlparse(planned.url).path.lower()
         payload = self._http.get_bytes(
             url=planned.url,
             source="cftc_swaps_weekly",
             artifact_name=planned.artifact_name,
         )
-        if ext.endswith(".zip"):
-            member = read_first_zip_member(payload, suffixes=(".csv", ".xlsx", ".xls"))
-            if member is None:
-                return pd.DataFrame()
-            member_name, member_payload = member
-            member_ext = member_name.lower()
-            if member_ext.endswith(".csv"):
-                return parse_csv_bytes(member_payload)
-            return parse_xlsx_bytes(member_payload)
-        if ext.endswith(".csv"):
-            return parse_csv_bytes(payload)
-        return parse_xlsx_bytes(payload)
+        members = (
+            read_zip_members(payload, suffixes=(".csv", ".xlsx", ".xls"))
+            if path.endswith(".zip")
+            else [(path, payload)]
+        )
+        if not members:
+            raise ValueError("No supported swaps report table in archive")
+        return [
+            parse_csv_bytes(data) if name.lower().endswith(".csv") else parse_xlsx_bytes(data)
+            for name, data in members
+        ]
 
     def _to_long(self, frame: pd.DataFrame, report_name: str) -> pd.DataFrame:
         if frame.empty:
             return frame
 
         out = pd.DataFrame(index=frame.index)
-        date_col = first_existing(frame, "date", "week_ending", "report_date")
-        out["date"] = ensure_date_utc(frame[date_col]) if date_col else pd.NaT
+        date_columns = ("week_ending", "date", "report_date")
+        if first_existing(frame, *date_columns) is None:
+            raise ValueError("Swaps report has no date column")
+        out["date"] = ensure_date_utc(coalesce_columns(frame, date_columns))
+        if out["date"].isna().any():
+            raise ValueError("Swaps report includes unparseable dates")
         out["report_name"] = report_name
 
         out["metric"] = (
@@ -168,7 +187,24 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
             )
         ]
 
-        out["asof_utc"] = out["date"]
+        raw_release_times = coalesce_columns(
+            frame, ["asof_utc", "publication_time_utc", "release_time_utc"]
+        )
+        release_text = raw_release_times.map(str)
+        release_times = ensure_utc(release_text)
+        has_clock = release_text.str.contains(r"[T\s]\d{1,2}:\d{2}", case=False, na=False)
+        # Excel can decode a date cell as a timezone-naive midnight datetime.
+        workbook_date = raw_release_times.map(
+            lambda value: isinstance(value, datetime)
+            and pd.notna(value)
+            and value.tzinfo is None
+            and value.time() == time.min
+        )
+        date_only = ~has_clock | workbook_date
+        release_dates = ensure_date_utc(coalesce_columns(frame, ["publication_date", "release_date"]))
+        release_dates = release_dates.fillna(release_times.where(date_only).dt.normalize())
+        date_availability = available_after_release_date(release_dates, timezone="America/New_York")
+        out["asof_utc"] = release_times.mask(date_only).fillna(date_availability).fillna(self._now_utc())
         return out
 
     def fetch(self, q: Query) -> pd.DataFrame:
@@ -176,10 +212,13 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
 
         frames: list[pd.DataFrame] = []
         for planned in self._discover_file_urls(q):
-            parsed = self._read_file(planned)
-            long_df = self._to_long(parsed, planned.artifact_name)
-            if not long_df.empty:
-                frames.append(long_df)
+            try:
+                for parsed in self._read_file(planned):
+                    long_df = self._to_long(parsed, planned.artifact_name)
+                    if not long_df.empty:
+                        frames.append(long_df)
+            except Exception as exc:
+                raise RuntimeError(f"Failed to load CFTC swaps report {planned.url}") from exc
 
         schema = self._schema()
         if not frames:

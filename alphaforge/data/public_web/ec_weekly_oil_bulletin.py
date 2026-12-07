@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 
@@ -54,17 +54,16 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
         hrefs = re.findall(r'href=["\']([^"\']+)["\']', html, flags=re.IGNORECASE)
         out = []
         for href in hrefs:
-            lower = href.lower()
-            if lower.endswith((".xlsx", ".xls")):
-                label = "WITH_TAX" if "tax" in lower else "NO_TAX"
+            path = Path(urlparse(href).path.lower())
+            if path.suffix in {".xlsx", ".xls"}:
+                excludes_tax = re.search(r"(?:without|no|excluding)[_-]*tax", path.stem)
+                label = "WITH_TAX" if "tax" in path.stem and not excludes_tax else "NO_TAX"
                 out.append((urljoin(self._bulletin_url, href), label))
         return out
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
-        snapshot_date = self._snapshot_date(q)
 
         rows = []
         for url, tax_flag in self._discover_links():
@@ -73,6 +72,7 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
                 source="ec_oil_bulletin",
                 artifact_name=Path(url.split("?")[0]).name,
             )
+            asof_utc = self._asof_utc(q)
             frame = parse_xlsx_bytes(payload)
             value_columns = [c for c in frame.columns if "price" in c or "value" in c]
             if not value_columns:
@@ -81,7 +81,7 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
             tmp["date"] = resolved_date_series(
                 frame,
                 [c for c in frame.columns if "date" in c or "week" in c],
-                default_date=snapshot_date,
+                default_date=asof_utc.normalize(),
             )
             tmp["product"] = resolved_text_series(
                 frame,

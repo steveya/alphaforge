@@ -1,9 +1,10 @@
 """Tests for PIT panel builder and vintage utilities."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pandas as pd
+import pytest
 
 from alphaforge.pit.vintage import select_vintage_for_asof, validate_no_lookahead
 
@@ -42,6 +43,21 @@ class TestValidateNoLookahead:
 
     def test_equal(self) -> None:
         assert validate_no_lookahead(date(2025, 1, 1), date(2025, 1, 1)) is True
+
+    @pytest.mark.parametrize("as_datetime", [False, True])
+    def test_cross_timezone_instants(self, as_datetime) -> None:
+        vintage = pd.Timestamp("2024-01-01 10:00", tz="America/New_York")
+        cutoff = pd.Timestamp("2024-01-01 11:00", tz="UTC")
+        if as_datetime:
+            vintage, cutoff = vintage.to_pydatetime(), cutoff.to_pydatetime()
+        assert validate_no_lookahead(vintage, cutoff) is False
+        assert select_vintage_for_asof([vintage], cutoff) is None
+
+    def test_mixed_date_datetime_and_timestamp_types(self) -> None:
+        same_instant = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        vintages = [date(2024, 1, 1), same_instant, pd.Timestamp("2024-01-01", tz="UTC")]
+        assert select_vintage_for_asof(vintages, pd.Timestamp("2024-01-01")) is vintages[-1]
+        assert validate_no_lookahead(same_instant, date(2024, 1, 1)) is True
 
 
 class TestBuildPitPanel:

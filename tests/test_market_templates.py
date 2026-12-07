@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
 from alphaforge.data.adapter import SourceAdapterBase
 from alphaforge.data.context import DataContext
+from alphaforge.data.contracts import DatasetContract
 from alphaforge.data.query import Query
 from alphaforge.data.types import FetchResult
 from alphaforge.features import LagReturnsTemplate, RollingVolatilityTemplate
@@ -137,6 +140,28 @@ def test_lag_returns_template_uses_adapter_load_and_local_asof_filter() -> None:
     pd.testing.assert_series_equal(got, expected_lag_1, check_names=True)
 
 
+def test_market_template_excludes_future_revisions_from_legacy_adapter() -> None:
+    class LegacyRevisions(InMemoryMarketAdapter):
+        def fetch(self, query: Query, *, max_staleness=None) -> FetchResult:
+            return FetchResult(self._frame, self.source_name, query.table, True, None)
+
+    observations = pd.DataFrame({
+        "series_key": ["AAA"] * 4,
+        "obs_date": ["2024-01-03", "2024-01-02", "2024-01-03", "2024-01-04"],
+        "asof_utc": ["2024-02-01T15:00Z", "2024-01-02T15:00Z", "2024-01-03T15:00Z", "2024-01-04T15:00Z"],
+        "close": [500.0, 100.0, 110.0, 105.0],
+    })
+    ctx = DataContext.from_adapters(LegacyRevisions(observations))
+    sample = SliceSpec(
+        start=pd.Timestamp("2024-01-02", tz="UTC"),
+        end=pd.Timestamp("2024-01-05", tz="UTC"),
+        entities=["AAA"],
+        asof=pd.Timestamp("2024-01-05", tz="UTC"),
+    )
+    result = LagReturnsTemplate().transform(ctx, {"lags": [1], "return_kind": "simple"}, sample, None)
+    assert np.isclose(result.X.loc[(pd.Timestamp("2024-01-04", tz="UTC"), "AAA")].iloc[0], 0.1)
+
+
 def test_rolling_volatility_template_builds_annualized_shifted_windows() -> None:
     ctx, _ = _ctx()
     template = RollingVolatilityTemplate()
@@ -171,6 +196,22 @@ def test_rolling_volatility_template_builds_annualized_shifted_windows() -> None
     feature_id = ff.catalog[ff.catalog["window"] == 3].index[0]
     got = ff.X[feature_id].rename(expected.name)
     pd.testing.assert_series_equal(got, expected, check_names=False)
+
+
+def test_market_template_loads_native_observations_through_declared_contract() -> None:
+    class DeclaredMarketAdapter(InMemoryMarketAdapter):
+        def describe(self, dataset):
+            return DatasetContract(frozenset({"close", "volume"}), "observations")
+
+        def fetch(self, query, *, max_staleness=None):
+            return replace(super().fetch(query, max_staleness=max_staleness), result_kind="observations")
+
+    adapter = DeclaredMarketAdapter(_market_frame())
+    context = DataContext.from_adapters(adapter)
+    window = SliceSpec(pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-09"), grid="B")
+    result = LagReturnsTemplate().transform(context, {"lags": [1]}, window, None)
+    assert adapter.fetch_calls[0].grid is None
+    assert result.X.notna().any().any()
 
 
 def test_dataset_spec_recipe_can_use_built_in_market_templates() -> None:

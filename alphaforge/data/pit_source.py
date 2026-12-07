@@ -8,7 +8,7 @@ import pandas as pd
 from alphaforge.data.query import Query
 from alphaforge.data.schema import TableSchema
 from alphaforge.data.source import DataSource
-from alphaforge.pit.accessor import PITAccessor, to_utc_aware, to_utc_naive
+from alphaforge.pit.accessor import PITAccessor, _inclusive_lower_bound, to_utc_aware, to_utc_naive
 from alphaforge.pit.exceptions import PITContractError, PITUnsupportedOperationError
 from alphaforge.pit.guards import ReleaseLagPolicy, effective_asof
 
@@ -133,7 +133,7 @@ class PITDataSource(DataSource):
 
     def _list_series_keys(self, entities: list[str] | None = None) -> list[str]:
         if entities is not None:
-            return [str(x) for x in entities]
+            return list(dict.fromkeys(str(x) for x in entities))
         df = self.pit.conn.execute(
             "SELECT DISTINCT series_key FROM pit_observations ORDER BY series_key"
         ).fetchdf()
@@ -141,13 +141,8 @@ class PITDataSource(DataSource):
 
     @staticmethod
     def _project(df: pd.DataFrame, q: Query) -> pd.DataFrame:
-        required = ["date", "entity_id"]
-        cols = required + [c for c in q.columns if c not in required]
-        out = df.copy()
-        for col in cols:
-            if col not in out.columns:
-                out[col] = pd.NA
-        return out[cols]
+        cols = list(dict.fromkeys(["date", "entity_id", *q.columns, "value", "asof_utc"]))
+        return df.reindex(columns=cols)
 
     def _fetch_snapshot(self, q: Query) -> pd.DataFrame:
         keys = self._list_series_keys(
@@ -180,8 +175,7 @@ class PITDataSource(DataSource):
                 )
 
         if not rows:
-            base = pd.DataFrame(columns=["date", "entity_id"] + list(q.columns))
-            return self._project(base, q)
+            return self._project(pd.DataFrame(), q)
 
         out = pd.DataFrame(rows)
         out["date"] = to_utc_aware(out["date"])
@@ -189,17 +183,19 @@ class PITDataSource(DataSource):
         return self._project(out, q)
 
     def _fetch_observations(self, q: Query) -> pd.DataFrame:
+        if q.entities is not None and len(q.entities) == 0:
+            return self._project(pd.DataFrame(), q)
         filters = ["1=1"]
         params: list[object] = []
 
-        if q.entities is not None and len(q.entities) > 0:
+        if q.entities is not None:
             placeholders = ",".join(["?"] * len(q.entities))
             filters.append(f"series_key IN ({placeholders})")
             params.extend([str(x) for x in q.entities])
 
         if q.start is not None:
             filters.append("obs_date >= ?")
-            params.append(to_utc_naive(q.start))
+            params.append(_inclusive_lower_bound(q.start))
 
         if q.end is not None:
             filters.append("obs_date <= ?")
@@ -222,8 +218,7 @@ class PITDataSource(DataSource):
         """
         out = self.pit.conn.execute(query, params).fetchdf()
         if out.empty:
-            base = pd.DataFrame(columns=["date", "entity_id"] + list(q.columns))
-            return self._project(base, q)
+            return self._project(out, q)
 
         out["date"] = to_utc_aware(out["date"])
         out["asof_utc"] = to_utc_aware(out["asof_utc"])

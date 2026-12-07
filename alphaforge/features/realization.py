@@ -24,7 +24,8 @@ class FeatureRealization:
     slice: SliceSpec
     upstream_snapshot: Optional[str] = None
 
-    def id(self) -> str:
+    def id(self, *, fit_slice: Optional[SliceSpec] = None) -> str:
+        fit_slice = fit_slice or self.slice
         payload = {
             "template": self.template,
             "version": self.version,
@@ -41,6 +42,13 @@ class FeatureRealization:
                 "grid": self.slice.grid,
             },
             "upstream_snapshot": self.upstream_snapshot,
+        }
+        payload["fit_slice"] = {
+            "start": str(fit_slice.start),
+            "end": str(fit_slice.end),
+            "entities": list(fit_slice.entities) if fit_slice.entities is not None else None,
+            "asof": str(fit_slice.asof) if fit_slice.asof is not None else None,
+            "grid": fit_slice.grid,
         }
         h = hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()
         return f"{self.template}:{self.version}:{h[:16]}"

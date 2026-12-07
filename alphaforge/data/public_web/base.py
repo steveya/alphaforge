@@ -45,10 +45,9 @@ class PublicWebSourceBase:
         return resolved_expected
 
     def _require_entities(self, q: Query, *, error_message: str) -> list[str]:
-        entities = [str(entity) for entity in (q.entities or [])]
-        if not entities:
+        if q.entities is None:
             raise ValueError(error_message)
-        return entities
+        return list(dict.fromkeys(str(entity) for entity in q.entities))
 
     def _now_utc(self) -> pd.Timestamp:
         now = pd.Timestamp(self._now_fn())
@@ -56,8 +55,9 @@ class PublicWebSourceBase:
             return now.tz_localize("UTC")
         return now.tz_convert("UTC")
 
-    def _asof_utc(self, q: Query) -> pd.Timestamp:
-        return q.asof or self._now_utc()
+    def _asof_utc(self, _query: Query) -> pd.Timestamp:
+        """Conservative availability for current artifacts without release metadata."""
+        return self._now_utc()
 
     def _empty_frame(
         self,

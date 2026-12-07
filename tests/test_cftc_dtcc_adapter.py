@@ -7,6 +7,9 @@ Uses synthetic data to test transform logic and cache integration.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
+from io import BytesIO
+from zipfile import ZipFile
 
 import duckdb
 import pandas as pd
@@ -127,6 +130,369 @@ class _StubDTCCSource:
     def fetch(self, q: Query) -> pd.DataFrame:
         self.queries.append(q)
         return self.table_frames[q.table].copy()
+
+
+@pytest.mark.parametrize("family", ["cot", "dtcc"])
+def test_bulk_adapter_applies_cutoff_on_fresh_and_cached_loads(family):
+    from alphaforge.data.context import DataContext
+    from alphaforge.data.sources.cftc import CFTCAdapter
+    from alphaforge.data.sources.dtcc import DTCCFXAdapter
+
+    if family == "cot":
+        adapter = CFTCAdapter(raw_fetcher=lambda start, end: _raw_cot_df(), cache_namespace="test-fixture", cache_conn=duckdb.connect())
+        dataset = "cot.tff"
+        entity = "cftc.cot.tff.futures.eur.lev_money.cftc.net_positions"
+        cutoff, expected = "2025-01-11", 1
+    else:
+        adapter = DTCCFXAdapter(source=_StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_family_df()}),
+                                cache_namespace="test-fixture", cache_conn=duckdb.connect())
+        dataset = "dtcc.fx"
+        entity = "dtcc.fx.dtccppd.fx.fx_forward.usd.1m.trade_count"
+        cutoff, expected = "2025-01-02T14:00Z", 0
+    ctx = DataContext.from_adapters(adapter)
+    first = ctx.load(dataset, columns=["value", "source"], entities=[entity], asof=cutoff)
+    assert len(first.data) == expected
+    assert (pd.to_datetime(first.data.asof_utc, utc=True) <= pd.Timestamp(cutoff, tz="UTC")).all()
+    cached = ctx.load(dataset, columns=["value", "source"], entities=[entity], asof=cutoff)
+    assert cached.cached_at is not None
+    pd.testing.assert_frame_equal(first.data, cached.data)
+    later = ctx.load(dataset, columns=["value"], entities=[entity], asof="2025-02-01")
+    assert len(later.data) > expected
+    assert later.cached_at is not None
+    assert list(later.data) == ["series_key", "obs_date", "asof_utc", "value"]
+
+
+def test_builtin_dtcc_cache_isolates_daily_aggregates_by_cutoff():
+    from alphaforge.data.context import DataContext
+    from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    artifacts = {}
+    listing = []
+    for day in (2, 5):
+        name = f"report_2025_01_{day:02}.zip"
+        available = f"2025-01-{day:02}T15:00Z"
+        listing.append({"fileName": name, "dissemDTM": available})
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("daily.csv", "execution_timestamp,reported_at,asset_class,product,currency,tenor,trade_id\n"
+                             f"2025-01-02T13:00Z,{available},rates,swap,usd,5y,{day}\n")
+        artifacts[name] = buffer.getvalue()
+
+    adapter = DTCCAdapter(
+        cache_conn=duckdb.connect(), cache_namespace="test-archives", asset_codes=("IR",),
+        list_provider=lambda *_: listing, artifact_provider=artifacts.__getitem__,
+        now_fn=lambda: pd.Timestamp("2025-01-06T00:00Z"),
+    )
+    ctx = DataContext.from_adapters(adapter)
+    key = "dtcc.ppd.daily.dtccppd.rates.swap.usd.5y.trade_count"
+    common = dict(columns=["value"], entities=[key], start="2025-01-02", end="2025-01-02")
+
+    latest = ctx.load("dtcc.ppd", **common)
+    early = ctx.load("dtcc.ppd", asof="2025-01-04", **common)
+    cached = ctx.load("dtcc.ppd", asof="2025-01-04", **common)
+
+    assert latest.data["value"].tolist() == [2]
+    assert early.data["value"].tolist() == [1]
+    assert early.acquisitions[0].cache_variant != latest.acquisitions[0].cache_variant
+    assert cached.cached_at is not None
+    pd.testing.assert_frame_equal(cached.data, early.data)
+
+    later_week = ctx.load("dtcc.ppd", columns=["value"], entities=[key], end="2025-01-05")
+    earlier_week = ctx.load("dtcc.ppd", columns=["value"], entities=[key], end="2025-01-02")
+    assert later_week.acquisitions[0].cache_variant != earlier_week.acquisitions[0].cache_variant
+    assert earlier_week.cached_at is None
+    assert earlier_week.data["value"].tolist() == [2]
+
+
+def test_builtin_dtcc_prefetch_uses_one_window_clock_across_midnight():
+    from alphaforge import DataContext
+    from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    listing = []
+    artifacts = {}
+    for day in (2, 3):
+        name = f"report_2025_01_{day:02}.zip"
+        timestamp = f"2025-01-{day:02}T00:00Z"
+        listing.append({"fileName": name, "dissemDTM": timestamp})
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("daily.csv", "execution_timestamp,currency,trade_id\n"
+                             f"{timestamp},USD,{day}\n")
+        artifacts[name] = buffer.getvalue()
+
+    after_midnight = pd.Timestamp("2025-01-03T00:01Z")
+    clock = iter([pd.Timestamp("2025-01-02T23:59Z")])
+    with duckdb.connect() as conn:
+        adapter = DTCCAdapter(
+            cache_conn=conn, cache_namespace="midnight", asset_codes=("IR",),
+            list_provider=lambda *_: listing, artifact_provider=artifacts.__getitem__,
+            now_fn=lambda: next(clock, after_midnight),
+        )
+        ctx = DataContext.from_adapters(adapter)
+        ctx.prefetch("dtcc.ppd")
+        refreshed = ctx.load("dtcc.ppd", columns=["value"])
+        assert refreshed.cached_at is None
+        assert refreshed.data["obs_date"].nunique() == 2
+        assert ctx.load("dtcc.ppd", columns=["value"]).cached_at is not None
+
+
+@pytest.mark.parametrize("report_time", ["", "2025-01-02"])
+@pytest.mark.parametrize("inherited_fetch", [False, True])
+def test_builtin_dtcc_does_not_promote_retrieval_or_date_labels_to_release_time(
+    report_time, inherited_fetch,
+):
+    from alphaforge import DataContext
+    from alphaforge.data.contracts import DataFetchError
+    from alphaforge.data.public_web.dtcc_ppd import DTCCPPDSource
+    from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    class ConfiguredDTCCSource(DTCCPPDSource):
+        pass
+
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "daily.csv",
+            "execution_timestamp,reported_at,asset_class,product,currency,tenor,trade_id\n"
+            f"2025-01-02T13:00Z,{report_time},rates,swap,usd,5y,1\n",
+        )
+    source_type = ConfiguredDTCCSource if inherited_fetch else DTCCPPDSource
+    source = source_type(
+        asset_codes=("IR",),
+        list_provider=lambda *_: [{"fileName": "report_2025_01_02.zip"}],
+        artifact_provider=lambda _: buffer.getvalue(),
+        now_fn=lambda: pd.Timestamp("2025-01-06T00:00Z"),
+    )
+    adapter = DTCCAdapter(source=source)
+    ctx = DataContext.from_adapters(adapter)
+    with pytest.raises(DataFetchError) as err:
+        ctx.load("dtcc.ppd", columns=["value"], start="2025-01-02", end="2025-01-02")
+    assert "release timestamp" in str(err.value.__cause__)
+
+
+def test_dtcc_cache_preserves_lineage_timezone_and_timeseries():
+    from alphaforge.data.context import DataContext
+    from alphaforge.data.sources.dtcc import DTCCFXAdapter
+
+    source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_family_df()})
+    adapter = DTCCFXAdapter(source=source, cache_namespace="test-fixture", cache_conn=duckdb.connect())
+    ctx = DataContext.from_adapters(adapter)
+    kwargs = dict(columns=["value", "source"], entities=["dtcc.fx.dtccppd.fx.fx_forward.usd.1m.trade_count"])
+    fresh = ctx.load("dtcc.fx", **kwargs)
+    cached = ctx.load("dtcc.fx", **kwargs)
+    pd.testing.assert_frame_equal(fresh.data, cached.data)
+    assert cached.data.source.tolist() == ["dtcc_ppd_fx"]
+    pd.testing.assert_series_equal(fresh.as_timeseries(date(2025, 1, 3)),
+                                   cached.as_timeseries(date(2025, 1, 3)))
+
+
+@pytest.mark.parametrize("family", ["cot", "dtcc"])
+def test_bulk_range_coverage_prefetch_and_refresh(family):
+    from alphaforge.data.sources.cftc import CFTCAdapter
+    from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    raw = _raw_cot_df() if family == "cot" else _raw_dtcc_df()
+    calls = []
+
+    def load(start, end):
+        calls.append((start, end))
+        dates = pd.to_datetime(raw.date, utc=True)
+        mask = pd.Series(True, index=raw.index)
+        if start is not None:
+            mask &= dates >= pd.Timestamp(start).tz_convert("UTC")
+        if end is not None:
+            mask &= dates <= pd.Timestamp(end).tz_convert("UTC")
+        return raw.loc[mask].copy()
+
+    if family == "cot":
+        adapter = CFTCAdapter(raw_fetcher=load, cache_namespace="test-fixture", cache_conn=duckdb.connect())
+        dataset = "cot.tff"
+        entity = "cftc.cot.tff.futures.eur.lev_money.cftc.long_positions"
+        first_day, second_day, publication_start, publication_end = "2025-01-07", "2025-01-14", "2025-01-10", "2025-01-17"
+    else:
+        class Source(_StubDTCCSource):
+            def fetch(self, q):
+                return load(q.start, q.end)
+        adapter = DTCCAdapter(source=Source({}), cache_namespace="test-fixture", cache_conn=duckdb.connect())
+        dataset = "dtcc.ppd"
+        entity = "dtcc.ppd.daily.dtccppd.fx.eur.trade_count"
+        first_day, second_day, publication_start, publication_end = "2025-01-02", "2025-01-03", "2025-01-02", "2025-01-03"
+    first_query = Query(dataset, ["value"], entities=[entity], start=first_day, end=first_day)
+    second_query = Query(dataset, ["value"], entities=[entity], start=second_day, end=second_day)
+    broad = Query(dataset, ["value"], entities=[entity], start=first_day, end=second_day)
+    assert len(adapter.fetch(first_query).data) == 1
+    assert len(adapter.fetch(second_query).data) == 1
+    assert len(calls) == 2
+    assert len(adapter.fetch(broad).data) == 2
+    assert len(calls) == 3
+    assert len(adapter.fetch(first_query).data) == 1
+    assert len(calls) == 3
+    adapter.prefetch(dataset, asof_range=(date.fromisoformat(publication_start), date.fromisoformat(publication_end)))
+    before = len(calls)
+    assert len(adapter.fetch(broad).data) == 2
+    assert len(calls) == before
+    adapter.fetch(first_query, max_staleness=timedelta(0))
+    assert len(adapter.fetch(first_query).data) == 1
+    assert len(adapter.fetch(broad).data) == 2
+    assert len(calls) == before + 2
+
+
+@pytest.mark.parametrize("family", ["cot", "dtcc"])
+def test_injected_bulk_sources_without_namespace_use_instance_local_cache(family):
+    from alphaforge.data.sources.cftc import CFTCAdapter
+    from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    with duckdb.connect() as conn:
+        if family == "cot":
+            left = CFTCAdapter(raw_fetcher=lambda *_: _raw_cot_df(), cache_conn=conn)
+            right = CFTCAdapter(
+                raw_fetcher=lambda *_: _raw_cot_df().assign(long_positions=999), cache_conn=conn,
+            )
+            query = Query("cot.tff", ["value"], entities=["cftc.cot.tff.futures.eur.lev_money.cftc.long_positions"])
+        else:
+            first = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()})
+            second = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df().assign(trade_count=999)})
+            left = DTCCAdapter(source=first, cache_conn=conn)
+            right = DTCCAdapter(source=second, cache_conn=conn)
+            query = Query("dtcc.ppd", ["value"], entities=["dtcc.ppd.daily.dtccppd.fx.eur.trade_count"])
+        first = left.fetch(query)
+        second = right.fetch(query)
+        assert len(first.data) and len(second.data)
+        assert first.data["value"].tolist() != second.data["value"].tolist()
+        assert left.fetch(query).cached_at is not None
+        assert left.cache_namespace != right.cache_namespace
+
+
+def test_configured_dtcc_sources_do_not_share_cached_values():
+    from alphaforge.data.sources.dtcc import DTCCAdapter
+
+    conn = duckdb.connect()
+    first = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()})
+    second = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df().assign(trade_count=999)})
+    left = DTCCAdapter(source=first, cache_conn=conn, cache_namespace="configured-left")
+    right = DTCCAdapter(source=second, cache_conn=conn, cache_namespace="configured-right")
+    query = Query("dtcc.ppd", ["value"], entities=["dtcc.ppd.daily.dtccppd.fx.eur.trade_count"])
+    assert left.fetch(query).data.value.tolist() == [100, 110]
+    assert right.fetch(query).data.value.tolist() == [999, 999]
+    assert len(second.queries) == 1
+    assert left.fetch(query).data.value.tolist() == [100, 110]
+
+
+def test_builtin_dtcc_cache_namespace_tracks_normalized_provider_configuration(monkeypatch):
+    import alphaforge.data.sources.dtcc as module
+
+    sources = []
+
+    def factory(**kwargs):
+        raw = _raw_dtcc_df()
+        if kwargs.get("jurisdiction", "CFTC").upper() == "SEC":
+            raw = raw.assign(trade_count=999)
+        source = _StubDTCCSource({"dtcc.ppd.daily": raw})
+        sources.append(source)
+        return source
+
+    monkeypatch.setattr(module, "DTCCPPDSource", factory)
+    conn = duckdb.connect()
+    left = module.DTCCAdapter(cache_conn=conn)
+    same = module.DTCCAdapter(cache_conn=conn, jurisdiction="cftc",
+                              api_base_url="https://pddata.dtcc.com/ppd/api/")
+    other = module.DTCCAdapter(cache_conn=conn, jurisdiction="SEC")
+    assert left.cache_namespace == same.cache_namespace
+    assert left.cache_namespace != other.cache_namespace
+    query = Query("dtcc.ppd", ["value"], entities=["dtcc.ppd.daily.dtccppd.fx.eur.trade_count"])
+    assert left.fetch(query).data.value.tolist() == [100, 110]
+    cached = same.fetch(query)
+    assert cached.cached_at is not None
+    assert not sources[1].queries
+    assert cached.acquisitions[0].cache_namespace == left.cache_namespace
+    assert other.fetch(query).data.value.tolist() == [999, 999]
+
+
+@pytest.mark.parametrize("keyword", ["http_client", "list_provider", "artifact_provider", "now_fn"])
+def test_dtcc_custom_provider_uses_instance_local_cache(monkeypatch, keyword):
+    import alphaforge.data.sources.dtcc as module
+
+    def factory(**kwargs):
+        assert keyword in kwargs
+        return _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()})
+
+    monkeypatch.setattr(module, "DTCCPPDSource", factory)
+    with duckdb.connect() as conn:
+        first = module.DTCCAdapter(cache_conn=conn, **{keyword: object()})
+        second = module.DTCCAdapter(cache_conn=conn, **{keyword: object()})
+    assert first.cache_namespace != second.cache_namespace
+
+
+@pytest.mark.parametrize("fixture,table", [("cftc_adapter", "cot.tff"), ("dtcc_adapter", "dtcc.ppd")])
+def test_bulk_failure_policy_is_explicit_and_does_not_cache_failure(request, fixture, table):
+    from alphaforge.data.contracts import DataFetchError, FetchPolicy
+
+    adapter = request.getfixturevalue(fixture)
+    original = adapter._raw_fetch
+
+    def failed(*args):
+        raise RuntimeError("token=secret")
+
+    adapter._raw_fetch = failed
+    query = Query(table, [])
+    with pytest.raises(DataFetchError) as caught:
+        adapter.fetch(query)
+    assert "secret" not in str(caught.value)
+    partial = adapter.fetch(query, policy=FetchPolicy(allow_partial=True))
+    assert not partial.complete
+    assert partial.failures[0].error_type == "RuntimeError"
+    assert partial.data.empty
+    assert not partial.acquisitions
+    adapter._raw_fetch = original
+    result = adapter.fetch(query)
+    assert result.complete and not result.data.empty
+    assert result.cached_at is None
+
+
+@pytest.mark.parametrize("fixture,table", [("cftc_adapter", "cot.tff"), ("dtcc_adapter", "dtcc.ppd")])
+def test_bulk_partial_policy_propagates_transform_errors(request, fixture, table):
+    from alphaforge.data.contracts import FetchPolicy
+
+    adapter = request.getfixturevalue(fixture)
+    adapter._raw_fetch = lambda *args: pd.DataFrame({"invalid": [1]})
+    with pytest.raises(KeyError):
+        adapter.fetch(Query(table, []), policy=FetchPolicy(allow_partial=True))
+
+
+@pytest.mark.parametrize("changes", [{"columns": ["bogus"]}, {"vintage": "first"},
+                                      {"vintage_id": "missing"}, {"grid": "monthly"}])
+def test_bulk_adapter_rejects_unsupported_queries(cftc_adapter, dtcc_adapter, changes):
+    for adapter, table in ((cftc_adapter, "cot.tff"), (dtcc_adapter, "dtcc.ppd")):
+        args = dict(table=table, columns=["value"])
+        args.update(changes)
+        with pytest.raises(ValueError):
+            adapter.fetch(Query(**args))
+
+
+def test_bulk_empty_entity_selection_and_descriptions(cftc_adapter, dtcc_adapter):
+    for adapter, table, precision in ((cftc_adapter, "cot.tff", "date"),
+                                      (dtcc_adapter, "dtcc.ppd", "timestamp")):
+        description = adapter.describe(table)
+        assert description.result_kind == "revisions"
+        assert description.supports_prefetch
+        assert description.entity_discovery == "cached"
+        empty = adapter.fetch(Query(table, [], entities=[]))
+        assert empty.data.empty
+        assert list(empty.data) == ["series_key", "obs_date", "asof_utc", "value", "source"]
+        assert empty.availability_precision == precision
+        assert empty.availability_basis == "release"
+
+
+def test_bulk_optional_operations_without_cache_are_unsupported():
+    from alphaforge.data.contracts import UnsupportedOperationError
+    from alphaforge.data.sources.cftc import CFTCAdapter
+
+    adapter = CFTCAdapter(raw_fetcher=lambda start, end: _raw_cot_df())
+    assert not adapter.describe("cot.tff").supports_prefetch
+    with pytest.raises(UnsupportedOperationError):
+        adapter.prefetch("cot.tff")
+    with pytest.raises(UnsupportedOperationError):
+        adapter.list_entities("cot.tff")
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +618,7 @@ def cftc_adapter(tmp_path):
     conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
     return CFTCAdapter(
         raw_fetcher=lambda start, end: _raw_cot_df(),
-        cache_conn=conn,
+        cache_namespace="test-fixture", cache_conn=conn,
     )
 
 
@@ -263,7 +629,7 @@ def dtcc_adapter(tmp_path):
     conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
     return DTCCAdapter(
         source=_StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()}),
-        cache_conn=conn,
+        cache_namespace="test-fixture", cache_conn=conn,
     )
 
 
@@ -277,7 +643,7 @@ def cftc_multi_adapter(tmp_path):
             "cot.tff": lambda start, end: _raw_cot_df(),
             "cot.disagg": lambda start, end: _raw_disagg_cot_df(),
         },
-        cache_conn=conn,
+        cache_namespace="test-fixture", cache_conn=conn,
     )
 
 
@@ -307,7 +673,7 @@ class TestDTCCAdapterProtocol:
 
         conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
         source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()})
-        adapter = DTCCAdapter(source=source, cache_conn=conn)
+        adapter = DTCCAdapter(source=source, cache_namespace="test-fixture", cache_conn=conn)
 
         q = Query(
             table="dtcc.ppd",
@@ -331,7 +697,7 @@ class TestDTCCAdapterProtocol:
 
         conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
         source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()})
-        adapter = DTCCAdapter(source=source, cache_conn=conn)
+        adapter = DTCCAdapter(source=source, cache_namespace="test-fixture", cache_conn=conn)
 
         manifest = adapter.prefetch(
             "dtcc.ppd",
@@ -360,7 +726,7 @@ class TestDTCCAdapterBase:
 
         conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
         source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_df()})
-        adapter = DemoDTCCAdapter(source=source, cache_conn=conn)
+        adapter = DemoDTCCAdapter(source=source, cache_namespace="test-fixture", cache_conn=conn)
 
         result = adapter.fetch(
             Query(
@@ -382,12 +748,12 @@ class TestDTCCProductFamilyAdapters:
 
         conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
         source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_family_df()})
-        adapter = DTCCFXAdapter(source=source, cache_conn=conn)
+        adapter = DTCCFXAdapter(source=source, cache_namespace="test-fixture", cache_conn=conn)
 
         result = adapter.fetch(
             Query(
                 table="dtcc.fx",
-                columns=["value"],
+                columns=["value", "source"],
                 entities=["dtcc.fx.dtccppd.fx.fx_forward.usd.1m.trade_count"],
                 asof="2025-01-20",
             )
@@ -404,12 +770,12 @@ class TestDTCCProductFamilyAdapters:
 
         conn = duckdb.connect(str(tmp_path / "cache.duckdb"))
         source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_family_df()})
-        adapter = DTCCIRSAdapter(source=source, cache_conn=conn)
+        adapter = DTCCIRSAdapter(source=source, cache_namespace="test-fixture", cache_conn=conn)
 
         result = adapter.fetch(
             Query(
                 table="dtcc.irs",
-                columns=["value"],
+                columns=["value", "source"],
                 entities=["dtcc.irs.dtccppd.rates.interest_rate_swap.usd.5y.trade_count"],
                 asof="2025-01-20",
             )
@@ -427,10 +793,10 @@ class TestDTCCProductFamilyAdapters:
         from alphaforge.data.sources.dtcc import DTCCFXAdapter, DTCCIRSAdapter
 
         source = _StubDTCCSource({"dtcc.ppd.daily": _raw_dtcc_family_df()})
-        fx = DTCCFXAdapter(source=source, cache_conn=duckdb.connect(str(tmp_path / "fx.duckdb")))
+        fx = DTCCFXAdapter(source=source, cache_namespace="test-fixture", cache_conn=duckdb.connect(str(tmp_path / "fx.duckdb")))
         irs = DTCCIRSAdapter(
             source=source,
-            cache_conn=duckdb.connect(str(tmp_path / "irs.duckdb")),
+            cache_namespace="test-fixture", cache_conn=duckdb.connect(str(tmp_path / "irs.duckdb")),
         )
 
         ctx = DataContext.from_adapters(fx, irs, calendars={}, store=None)
@@ -523,7 +889,7 @@ class TestCFTCAdapterBulkCache:
     def test_cache_hit_preserves_source_column(self, cftc_adapter):
         """Cache-hit path must return the lineage 'source' column identical to cache-miss."""
         q = Query(
-            table="cot.tff", columns=["value"],
+            table="cot.tff", columns=["value", "source"],
             entities=["cftc.cot.tff.futures.eur.lev_money.cftc.net_positions"],
             asof="2025-01-20",
         )
@@ -545,7 +911,7 @@ class TestCFTCAdapterBulkCache:
     def test_cache_hit_preserves_disagg_source_column(self, cftc_multi_adapter):
         """Cache-hit path for disagg dataset must carry the correct 'cftc_cot_disagg' source."""
         q = Query(
-            table="cot.disagg", columns=["value"],
+            table="cot.disagg", columns=["value", "source"],
             entities=["cftc.cot.disagg.futures.wheat_srw.m_money.cftc.net_positions"],
             asof="2025-01-20",
         )
@@ -578,7 +944,7 @@ class TestCFTCAdapterMultipleDatasets:
     def test_fetch_disagg_dataset_uses_dataset_prefix(self, cftc_multi_adapter):
         q = Query(
             table="cot.disagg",
-            columns=["value"],
+                columns=["value", "source"],
             entities=["cftc.cot.disagg.futures.wheat_srw.m_money.cftc.net_positions"],
             asof="2025-01-20",
         )

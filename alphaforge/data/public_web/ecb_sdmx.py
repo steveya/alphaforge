@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import re
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -41,36 +43,63 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
 
     @staticmethod
     def _parse_period(x: str) -> pd.Timestamp | None:
-        txt = str(x)
-        if len(txt) == 7 and txt[4] == "-":
-            return pd.Timestamp(
-                year=int(txt[:4]), month=int(txt[5:7]), day=1, tz="UTC"
-            ) + pd.offsets.MonthEnd(0)
-        return pd.to_datetime(txt, errors="coerce", utc=True)
+        text = x.strip()
+        subannual = re.fullmatch(r"(\d{4})-([QS])([1-4])", text)
+        if subannual:
+            month = int(subannual[3]) * (3 if subannual[2] == "Q" else 6)
+            text = f"{subannual[1]}-{month:02d}"
+        if re.fullmatch(r"\d{4}", text):
+            text = f"{text}-12"
+        if re.fullmatch(r"\d{4}-\d{2}", text):
+            start = pd.to_datetime(text, format="%Y-%m", errors="coerce", utc=True)
+            return start + pd.offsets.MonthEnd(0)
+        week = re.fullmatch(r"(\d{4})-W(\d{2})", text)
+        if week:
+            try:
+                return pd.Timestamp(date.fromisocalendar(int(week[1]), int(week[2]), 7), tz="UTC")
+            except ValueError:
+                return None
+        return pd.to_datetime(text, errors="coerce", utc=True)
+
+    @staticmethod
+    def _format_period(bound: pd.Timestamp, frequency: str) -> str | None:
+        if frequency == "Q":
+            return f"{bound.year}-Q{bound.quarter}"
+        if frequency == "S":
+            return f"{bound.year}-S{(bound.month - 1) // 6 + 1}"
+        if frequency == "W":
+            year, week, _ = bound.isocalendar()
+            return f"{year}-W{week:02d}"
+        date_format = {"A": "%Y", "M": "%Y-%m", "D": "%Y-%m-%d"}.get(frequency)
+        return bound.strftime(date_format) if date_format else None
 
     def _call(self, cfg: dict, q: Query) -> pd.DataFrame:
         flow_ref = str(cfg.get("flowRef"))
         key = str(cfg.get("key"))
+        frequency = key.split(".")[0]
         params = dict(cfg.get("params", {}))
         params.setdefault("format", "csvdata")
-        if q.start is not None:
-            params["startPeriod"] = q.start.strftime("%Y-%m")
-        if q.end is not None:
-            params["endPeriod"] = q.end.strftime("%Y-%m")
+        for name, bound in (("startPeriod", q.start), ("endPeriod", q.end)):
+            if bound is not None:
+                formatted = self._format_period(bound, frequency)
+                if formatted is not None:
+                    params[name] = formatted
         url = f"{self._base_url}/{flow_ref}/{key}?{urlencode(params, doseq=True)}"
         payload = self._http.get_bytes(
             url=url,
             source="ecb_sdmx",
             artifact_name=f"{flow_ref}_{key.replace('.','_')}.csv",
         )
-        frame = pd.read_csv(io.StringIO(payload.decode("utf-8", errors="ignore")))
+        text = payload.decode("utf-8-sig")
+        if not text.strip():
+            return pd.DataFrame()
+        frame = pd.read_csv(io.StringIO(text), dtype=str)
         frame.columns = [str(c).lower() for c in frame.columns]
         return frame
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -78,6 +107,9 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
             error_message="ECBSDMXDataSource requires q.entities registry keys",
         ):
             df = self._call(cfg, q)
+            asof_utc = self._asof_utc(q)
+            if "key" in df and df["key"].nunique() > 1:
+                raise ValueError(f"ECB entity {entity!r} must select one series")
             period_col = (
                 "time_period"
                 if "time_period" in df.columns

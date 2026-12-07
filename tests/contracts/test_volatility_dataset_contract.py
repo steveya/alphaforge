@@ -131,6 +131,9 @@ def test_volatility_recipe_contract_uses_canonical_short_path() -> None:
     artifact = build_dataset(ctx, spec, persist=False)
 
     assert not artifact.X.empty
+    assert artifact.y.notna().any()
+    complete_rows = artifact.X.notna().all(axis=1)
+    assert artifact.y[complete_rows].notna().all()
     assert set(artifact.catalog["request_key"]) == {
         "volatility/returns",
         "volatility/trailing_vol",
@@ -139,4 +142,3 @@ def test_volatility_recipe_contract_uses_canonical_short_path() -> None:
         "lag_returns",
         "rolling_volatility",
     }
-

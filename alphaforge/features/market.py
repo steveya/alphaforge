@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
 import pandas as pd
 
+from ..data.contracts import UnsupportedOperationError
 from .frame import FeatureFrame
 from .ids import group_path, make_feature_id
 from .template import ParamSpec, SliceSpec
+
+if TYPE_CHECKING:
+    from ..data.context import DataContext
 
 
 def _coerce_windows(value: Any, *, name: str, allow_zero: bool = False) -> list[int]:
@@ -31,13 +35,21 @@ def _coerce_windows(value: Any, *, name: str, allow_zero: bool = False) -> list[
 
 
 def _coerce_market_frame(
-    ctx,
+    ctx: DataContext,
     *,
     dataset: str,
     source: str | None,
     price_col: str,
     slice: SliceSpec,
 ) -> pd.DataFrame:
+    try:
+        ctx.describe(dataset, source=source)
+    except UnsupportedOperationError:
+        # Legacy adapters may have handled grid selection themselves.
+        grid = slice.grid
+    else:
+        # The dataset builder aligns native observations to its evaluation grid.
+        grid = None
     result = ctx.load(
         dataset,
         columns=[price_col],
@@ -45,7 +57,7 @@ def _coerce_market_frame(
         end=slice.end,
         entities=slice.entities,
         asof=slice.asof,
-        grid=slice.grid,
+        grid=grid,
         source=source,
     )
     frame = result.data.copy()
@@ -63,23 +75,29 @@ def _coerce_market_frame(
             f"{sorted(missing)}"
         )
 
+    cutoff = pd.to_datetime(slice.asof, utc=True) if slice.asof is not None else None
+    if result.is_pit and "asof_utc" in frame:
+        frame["asof_utc"] = pd.to_datetime(frame["asof_utc"], utc=True, format="mixed")
+        if cutoff is not None:
+            frame = frame[frame["asof_utc"] <= cutoff]
+        frame = frame.sort_values("asof_utc", kind="stable", na_position="first")
     frame = frame.loc[:, ["obs_date", "series_key", price_col]].copy()
-    frame["ts_utc"] = pd.to_datetime(frame["obs_date"], utc=True)
+    frame["ts_utc"] = pd.to_datetime(frame["obs_date"], utc=True, format="mixed")
     frame["entity_id"] = frame["series_key"].astype(str)
     frame[price_col] = pd.to_numeric(frame[price_col], errors="coerce")
 
     if slice.start is not None:
-        frame = frame[frame["ts_utc"] >= pd.Timestamp(slice.start).tz_convert("UTC")]
+        frame = frame[frame["ts_utc"] >= pd.to_datetime(slice.start, utc=True)]
     if slice.end is not None:
-        frame = frame[frame["ts_utc"] <= pd.Timestamp(slice.end).tz_convert("UTC")]
-    if slice.asof is not None:
-        frame = frame[frame["ts_utc"] <= pd.Timestamp(slice.asof).tz_convert("UTC")]
+        frame = frame[frame["ts_utc"] <= pd.to_datetime(slice.end, utc=True)]
+    if cutoff is not None:
+        frame = frame[frame["ts_utc"] <= cutoff]
     if slice.entities is not None:
         allowed = {str(entity) for entity in slice.entities}
         frame = frame[frame["entity_id"].isin(allowed)]
 
-    out = frame.set_index(["ts_utc", "entity_id"])[[price_col]].sort_index()
-    return out[~out.index.duplicated(keep="last")]
+    out = frame.set_index(["ts_utc", "entity_id"])[[price_col]]
+    return out[~out.index.duplicated(keep="last")].sort_index()
 
 
 def _compute_returns(prices: pd.Series, *, return_kind: str) -> pd.Series:
@@ -87,7 +105,7 @@ def _compute_returns(prices: pd.Series, *, return_kind: str) -> pd.Series:
         base = np.log(prices.astype(float))
         return base.groupby(level="entity_id").diff()
     if return_kind == "simple":
-        return prices.astype(float).groupby(level="entity_id").pct_change()
+        return prices.astype(float).groupby(level="entity_id").pct_change(fill_method=None)
     raise ValueError("return_kind must be 'log' or 'simple'.")
 
 

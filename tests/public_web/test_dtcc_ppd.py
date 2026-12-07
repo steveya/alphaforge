@@ -90,6 +90,182 @@ def _fetch_daily(source: DTCCPPDSource | None = None, **query_kw) -> pd.DataFram
     return source.fetch(Query(**defaults))
 
 
+def test_dtcc_events_deduplicate_reports_but_keep_corrections() -> None:
+    columns = "execution_timestamp,reported_at_utc,currency,trade_id,price,action\n"
+    new_trade = "2026-01-02T14:30:00Z,2026-01-02T14:35:00Z,USD,0001,0.03,NEW\n"
+    correction = "2026-01-02T14:30:00Z,2026-01-02T14:45:00Z,USD,0001,0.04,CORRECT\n"
+    payloads = {}
+    for report_type, records in (("slice", new_trade), ("cumulative", new_trade + correction)):
+        with io.BytesIO() as buf:
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("events.csv", columns + records)
+            payloads[f"{report_type}_2026_01_02.zip"] = buf.getvalue()
+    source = _make_source(
+        source_mode="auto",
+        asset_codes=("IR",),
+        list_provider=lambda report_type, _: [
+            {"fileName": f"{report_type}_2026_01_02.zip"}
+        ],
+        artifact_provider=payloads.__getitem__,
+    )
+
+    result = _fetch_events(source, columns=["trade_id", "price"])
+
+    assert result["trade_id"].tolist() == ["0001", "0001"]
+    assert result["action"].tolist() == ["NEW", "CORRECT"]
+    assert result["price"].tolist() == [0.03, 0.04]
+
+
+def test_dtcc_events_keep_rows_with_no_currency() -> None:
+    with io.BytesIO() as buf:
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "events.csv",
+                "execution_timestamp,currency,price\n"
+                "2026-01-02T14:30:00Z,USD,0.03\n"
+                "2026-01-02T14:31:00Z,,0.04\n",
+            )
+        payload = buf.getvalue()
+    source = _make_source(
+        source_mode="slice", asset_codes=("IR",), artifact_provider=lambda _: payload
+    )
+
+    result = _fetch_events(source)
+
+    assert result["currency"].tolist() == ["usd", "unk"]
+
+
+def test_dtcc_uses_the_earliest_supporting_artifact_publication() -> None:
+    source = _make_source(
+        source_mode="auto",
+        asset_codes=("IR",),
+        list_provider=lambda report_type, _: [
+            {
+                "fileName": f"{report_type}_2026_01_02.zip",
+                "dissemDTM": (
+                    "2026-01-02T16:00:00Z" if report_type == "slice" else "2026-01-02T15:00:00Z"
+                ),
+            }
+        ],
+    )
+
+    result = _fetch_events(
+        source,
+        columns=["trade_id"],
+        entities=["dtccppd.rates.interest_rate_swap.usd.5y"],
+        end=pd.Timestamp("2026-01-02T15:00:00Z"),
+        asof=pd.Timestamp("2026-01-02T15:00:00Z"),
+    )
+
+    assert result["trade_id"].tolist() == ["t1"]
+    assert result["asof_utc"].tolist() == [pd.Timestamp("2026-01-02T15:00:00Z")]
+
+
+def test_dtcc_daily_cannot_precede_cumulative_artifact_publication() -> None:
+    source = _make_source(
+        source_mode="cumulative",
+        asset_codes=("IR",),
+        list_provider=lambda *_: [
+            {"fileName": "cumulative_2026_01_02.zip", "dissemDTM": "2026-01-03T00:05:00Z"}
+        ],
+    )
+    entity = "dtccppd.rates.interest_rate_swap.usd.5y"
+    previous = _fetch_daily(
+        source, entities=[entity], asof=pd.Timestamp("2026-01-02T23:00:00Z")
+    )
+    published = _fetch_daily(
+        source, entities=[entity], asof=pd.Timestamp("2026-01-03T00:05:00Z")
+    )
+
+    assert previous.empty
+    assert published["trade_count"].tolist() == [2]
+    assert published["asof_utc"].tolist() == [pd.Timestamp("2026-01-03T00:05:00Z")]
+
+
+def test_dtcc_force_refresh_reloads_http_metadata_and_archives() -> None:
+    payload = _zip_fixture_bytes()
+    calls = []
+
+    class RecordingHttp:
+        def get_bytes(self, *, artifact_name, force, **kwargs):
+            calls.append((artifact_name, force))
+            if artifact_name.endswith(".json"):
+                return b'[{"fileName":"cumulative_2026_01_02.zip"}]'
+            return payload
+
+    source = DTCCPPDSource(
+        http_client=RecordingHttp(), source_mode="cumulative", asset_codes=("IR",)
+    )
+    query = Query(table=source.DAILY_TABLE, columns=[], start="2026-01-02", end="2026-01-03")
+
+    assert not source.fetch(query, force=True).empty
+    assert calls == [("cumulative_CFTC_IR.json", True), ("cumulative_2026_01_02.zip", True)]
+
+
+def test_dtcc_daily_late_reports_are_range_independent_and_cutoff_aware() -> None:
+    columns = "execution_timestamp,reported_at_utc,currency,trade_id,price,action\n"
+    entries = []
+    payloads = {}
+    for report_day, trade_id, reported_at, publication in (
+        ("02", "original", "2026-01-02T14:35:00Z", "2026-01-02T15:00:00Z"),
+        ("05", "late", "2026-01-05T14:35:00Z", "2026-01-05T15:00:00Z"),
+    ):
+        name = f"cumulative_2026_01_{report_day}.zip"
+        entries.append({"fileName": name, "dissemDTM": publication})
+        row = f"2026-01-02T14:30:00Z,{reported_at},USD,{trade_id},0.03,NEW\n"
+        with io.BytesIO() as buf:
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("events.csv", columns + row)
+            payloads[name] = buf.getvalue()
+    source = _make_source(
+        source_mode="cumulative",
+        asset_codes=("IR",),
+        list_provider=lambda *_: entries,
+        artifact_provider=payloads.__getitem__,
+        now_fn=lambda: pd.Timestamp("2026-01-07T00:00:00Z"),
+    )
+
+    same_day = _fetch_daily(source, end=pd.Timestamp("2026-01-02", tz="UTC"))
+    broader = _fetch_daily(source, end=pd.Timestamp("2026-01-05", tz="UTC"))
+    previous = _fetch_daily(
+        source,
+        end=pd.Timestamp("2026-01-02", tz="UTC"),
+        asof=pd.Timestamp("2026-01-04", tz="UTC"),
+    )
+
+    pd.testing.assert_frame_equal(same_day, broader)
+    assert same_day["trade_count"].tolist() == [2]
+    assert same_day["asof_utc"].tolist() == [pd.Timestamp("2026-01-05T15:00:00Z")]
+    assert previous["trade_count"].tolist() == [1]
+    assert previous["asof_utc"].tolist() == [pd.Timestamp("2026-01-02T15:00:00Z")]
+
+
+def test_dtcc_unrecognized_mode_and_listing_shape_fail_clearly() -> None:
+    with pytest.raises(ValueError, match="source_mode"):
+        _make_source(source_mode="unrecognized")
+
+    class InvalidListingHttp:
+        def get_bytes(self, **kwargs):
+            return b'{"message":"listing unavailable"}'
+
+    source = DTCCPPDSource(http_client=InvalidListingHttp(), asset_codes=("IR",))
+    with pytest.raises(ValueError, match="DTCC report listing"):
+        _fetch_daily(source)
+
+
+def test_dtcc_rejects_archives_without_report_tables() -> None:
+    with io.BytesIO() as buf:
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("readme.txt", "Report data is missing")
+        payload = buf.getvalue()
+    source = _make_source(
+        source_mode="cumulative", asset_codes=("IR",), artifact_provider=lambda _: payload
+    )
+
+    with pytest.raises(ValueError, match="CFTC_SLICE_RATES_2026_01_02_1.zip"):
+        _fetch_daily(source)
+
+
 # ── Original test (updated for expanded fixture) ──────────────────────
 
 

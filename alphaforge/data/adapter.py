@@ -6,12 +6,23 @@ SourceAdapterBase — Mixin providing default ``fetch_many`` and ``prefetch``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, timedelta
+from inspect import Parameter, signature
 from typing import Optional, Protocol, runtime_checkable
 
 from .contracts import DatasetContract, FetchPolicy, UnsupportedOperationError
 from .query import Query
 from .types import CacheManifest, FetchResult
+
+
+def _require_policy_keyword(operation: Callable[..., object]) -> None:
+    parameters = signature(operation).parameters
+    policy = parameters.get("policy")
+    if policy is not None and policy.kind in {Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY}:
+        return
+    if not any(parameter.kind == Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        raise UnsupportedOperationError("This adapter does not accept an explicit fetch policy")
 
 
 @runtime_checkable
@@ -137,9 +148,12 @@ class SourceAdapterBase:
         policy: FetchPolicy | None = None,
     ) -> list[FetchResult]:
         """Default: iterate and call ``fetch`` for each query."""
+        if not queries:
+            return []
         if policy is None:
             # Preserve old third-party fetch signatures by default.
             return [self.fetch(q, max_staleness=max_staleness) for q in queries]
+        _require_policy_keyword(self.fetch)
         return [self.fetch(q, max_staleness=max_staleness, policy=policy) for q in queries]
 
     def prefetch(

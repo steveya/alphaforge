@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import logging
 import warnings
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
 
 import pandas as pd
 
+from ..time.calendar import TradingCalendar
 from ..time.events import EventSource  # NEW
 from ..time.grids import EventGrid as EventGridType  # reuse existing class
 from .dataset_spec import (
@@ -48,6 +49,51 @@ def _apply_override(
 
 def _maybe_sort(df: pd.DataFrame, sort_index: bool) -> pd.DataFrame:
     return df.sort_index() if sort_index else df
+
+
+_EvaluationFrame = TypeVar("_EvaluationFrame", pd.DataFrame, pd.Series)
+
+
+def _align_evaluation_index(
+    values: _EvaluationFrame, cal: TradingCalendar, grid: object,
+) -> _EvaluationFrame:
+    """Align daily labels and retain the original support of each input."""
+    index = values.index
+    if isinstance(index, pd.MultiIndex):
+        if index.nlevels != 2:
+            raise ValueError("Evaluation panels must have two index levels.")
+        timestamp_level: str | int
+        entity_level: str | int
+        if "ts_utc" in index.names and "entity_id" in index.names:
+            timestamp_level, entity_level = "ts_utc", "entity_id"
+        else:
+            # Older templates used positional (timestamp, entity) indexes.
+            timestamp_level, entity_level = 0, 1
+        timestamps = index.get_level_values(timestamp_level)
+    else:
+        timestamps = index
+    times = pd.DatetimeIndex(pd.to_datetime(timestamps, utc=True))
+    aligned_times = times
+    if isinstance(grid, str) and grid.lower() in {"b", "sessions", "daily"}:
+        labels = times[times == times.normalize()].unique()
+        if len(labels):
+            closes = {label: cal.session_close_utc(label) for label in labels}
+            aligned_times = pd.DatetimeIndex(times.map(lambda time: closes.get(time, time)))
+
+    if isinstance(index, pd.MultiIndex):
+        aligned_index = pd.MultiIndex.from_arrays(
+            [aligned_times, index.get_level_values(entity_level)],
+            names=["ts_utc", "entity_id"],
+        )
+    else:
+        aligned_index = aligned_times
+    result = values.set_axis(aligned_index)
+    if aligned_times is not times and aligned_index.has_duplicates:
+        # Prefer an explicit close to a midnight label for the same output cell.
+        explicit = times == aligned_times
+        shadowed = ~explicit & aligned_index.isin(aligned_index[explicit])
+        result = result.iloc[~shadowed]
+    return result
 
 
 def _join_feature_frames(
@@ -273,31 +319,14 @@ def build_dataset(
             # best-effort only; don't fail dataset creation for detection issues
             pass
 
-        # If feature frame uses session labels (midnight), convert to session-close timestamps
-        if ff.X is not None and not ff.X.empty:
-            try:
-                times = pd.DatetimeIndex(ff.X.index.get_level_values("ts_utc"))
-                # heuristic: if times are midnight session labels, convert to closes
-                if all(t.hour == 0 for t in times):
-                    entities = ff.X.index.get_level_values("entity_id")
-                    closes = [cal.session_close_utc(t) for t in times]
-                    new_index = pd.MultiIndex.from_arrays(
-                        [pd.DatetimeIndex(closes), entities],
-                        names=["ts_utc", "entity_id"],
-                    )
-                    ff = type(ff)(
-                        pd.DataFrame(
-                            ff.X.values, index=new_index, columns=ff.X.columns
-                        ),
-                        ff.catalog,
-                        ff.meta,
-                    )
-            except Exception:
-                # if index doesn't have expected levels, ignore
-                pass
-            ff.X = ff.X.reindex(full_index)
+        # Normalize before composing families, preserving each family's row support.
+        if ff.X is not None and len(ff.X.index):
+            if not isinstance(ff.X.index, pd.MultiIndex):
+                raise ValueError("Feature indexes must contain timestamp and entity levels.")
+            ff.X = _align_evaluation_index(ff.X, cal, s.grid)
         else:
-            ff.X = pd.DataFrame(index=full_index)
+            columns = ff.X.columns if ff.X is not None else []
+            ff.X = pd.DataFrame(index=full_index[:0], columns=columns)
         feature_frames.append(ff)
 
     X, catalog = _join_feature_frames(
@@ -307,10 +336,7 @@ def build_dataset(
     )
 
     # Ensure X covers the full evaluation index
-    if len(X) > 0:
-        X = X.reindex(full_index)
-    else:
-        X = pd.DataFrame(index=full_index)
+    X = X.reindex(full_index)
 
     # 2) materialize target on *base slice* (but allow override)
     target_slice = _apply_override(base_slice, spec.target.slice_override)
@@ -318,15 +344,14 @@ def build_dataset(
 
     # Ensure y is a Series with MultiIndex [ts_utc, entity_id]
     if isinstance(y, pd.Series):
+        y = _align_evaluation_index(y, cal, target_slice.grid)
         if y.index.nlevels == 1:
-            times = pd.DatetimeIndex(y.index)
-            closes = [cal.session_close_utc(t) for t in times]
             expanded = pd.MultiIndex.from_product(
-                [pd.DatetimeIndex(closes), list(spec.universe.entities)],
+                [y.index, entities],
                 names=["ts_utc", "entity_id"],
             )
             y = pd.Series(
-                y.values.repeat(len(spec.universe.entities)),
+                y.values.repeat(len(entities)),
                 index=expanded,
                 name=y.name,
             )
@@ -362,7 +387,7 @@ def build_dataset(
         "grid": spec.time.grid,
         "start": str(spec.time.start),
         "end": str(spec.time.end),
-        "n_features": int(X.shape[1]) if len(X) else 0,
+        "n_features": int(X.shape[1]),
         "n_rows": int(len(X)),
         "target": target_meta,
     }

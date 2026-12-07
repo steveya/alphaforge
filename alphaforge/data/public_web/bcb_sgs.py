@@ -41,7 +41,11 @@ class BCBSGSDataSource(PublicWebSourceBase):
         payload = self._http.get_bytes(
             url=url, source="bcb_sgs", artifact_name=f"{code}.csv"
         )
-        frame = pd.read_csv(io.StringIO(payload.decode("utf-8", errors="ignore")))
+        text = payload.decode("utf-8-sig")
+        if not text.strip():
+            return pd.DataFrame()
+        separator = ";" if ";" in text.splitlines()[0] else ","
+        frame = pd.read_csv(io.StringIO(text), sep=separator)
         frame.columns = [str(c).lower() for c in frame.columns]
         return frame
 
@@ -52,11 +56,11 @@ class BCBSGSDataSource(PublicWebSourceBase):
             q,
             error_message="BCBSGSDataSource requires q.entities with SGS codes",
         )
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for code in codes:
             df = self._call(code, q)
+            asof_utc = self._asof_utc(q)
             if "data" not in df.columns or "valor" not in df.columns:
                 continue
             dates = pd.to_datetime(
@@ -74,7 +78,7 @@ class BCBSGSDataSource(PublicWebSourceBase):
                     "asof_utc": asof_utc,
                 }
             )
-            rows.append(tmp)
+            rows.append(tmp.dropna(subset=["date"]))
 
         out = (
             pd.concat(rows, ignore_index=True)

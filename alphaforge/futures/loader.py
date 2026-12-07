@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 
-from .adapter import DATASET_SPECS
+from ._publication import publish_parquet
+from ._text import read_bar_text
+from .adapter import (
+    _DATASET_PATHS,
+    _MANIFEST_PATH,
+    _OHLCV,
+    _ROLL_SCHEDULE_PATH,
+    DATASET_SPECS,
+    _artifact_columns,
+)
 from .config import FirstRateFuturesConfig
 from .metadata import FirstRateFuturesRootMetadata, resolve_root_metadata
 
@@ -29,6 +39,7 @@ _MONTH_TO_NUM = {
     "X": 11,
     "Z": 12,
 }
+_MANIFEST_COLUMNS = ["dataset", "entity_id", "row_count", "min_obs_date", "max_obs_date", "path"]
 
 
 @dataclass(frozen=True)
@@ -72,12 +83,20 @@ def _coerce_session_date(
     local_ts: pd.Timestamp,
     metadata: FirstRateFuturesRootMetadata,
 ) -> pd.Timestamp:
-    open_hour, open_minute = _parse_hhmm(metadata.session_open_local)
+    opens = _parse_hhmm(metadata.session_open_local)
+    closes = _parse_hhmm(metadata.session_close_local)
     local_clock = (local_ts.hour, local_ts.minute)
     date_value = local_ts.date()
-    if local_clock >= (open_hour, open_minute):
+    if opens >= closes and local_clock >= opens:
         date_value = date_value + pd.Timedelta(days=1)
     return pd.Timestamp(date_value).normalize()
+
+
+def _local_session_time(
+    session_date: pd.Timestamp, clock: tuple[int, int], timezone: str,
+) -> pd.Timestamp:
+    hour, minute = clock
+    return (session_date + pd.Timedelta(hours=hour, minutes=minute)).tz_localize(timezone)
 
 
 def _session_bar_starts_utc(
@@ -86,17 +105,11 @@ def _session_bar_starts_utc(
     *,
     bar_minutes: int,
 ) -> pd.DatetimeIndex:
-    open_hour, open_minute = _parse_hhmm(metadata.session_open_local)
-    close_hour, close_minute = _parse_hhmm(metadata.session_close_local)
-
-    close_local = pd.Timestamp(session_date).tz_localize(metadata.timezone) + pd.Timedelta(
-        hours=close_hour,
-        minutes=close_minute,
-    )
-    open_local = (close_local - pd.Timedelta(days=1)).normalize() + pd.Timedelta(
-        hours=open_hour,
-        minutes=open_minute,
-    )
+    opens = _parse_hhmm(metadata.session_open_local)
+    closes = _parse_hhmm(metadata.session_close_local)
+    open_date = session_date - pd.Timedelta(days=1) if opens >= closes else session_date
+    open_local = _local_session_time(open_date, opens, metadata.timezone)
+    close_local = _local_session_time(session_date, closes, metadata.timezone)
     last_start_local = close_local - pd.Timedelta(minutes=bar_minutes)
     return pd.date_range(
         start=open_local,
@@ -109,12 +122,8 @@ def _session_close_utc(
     session_date: pd.Timestamp,
     metadata: FirstRateFuturesRootMetadata,
 ) -> pd.Timestamp:
-    close_hour, close_minute = _parse_hhmm(metadata.session_close_local)
-    close_local = pd.Timestamp(session_date).tz_localize(metadata.timezone) + pd.Timedelta(
-        hours=close_hour,
-        minutes=close_minute,
-    )
-    return close_local.tz_convert("UTC")
+    closes = _parse_hhmm(metadata.session_close_local)
+    return _local_session_time(session_date, closes, metadata.timezone).tz_convert("UTC")
 
 
 class FirstRateFuturesLoader:
@@ -150,7 +159,7 @@ class FirstRateFuturesLoader:
             )
             sparse = self._read_contract_file(contract, metadata)
             dense = self._build_dense_frame(sparse, metadata)
-            eod = self._build_eod_frame(dense, sparse, metadata)
+            eod = self._build_eod_frame(dense, metadata)
 
             sparse_frames.append(sparse)
             dense_frames.append(dense)
@@ -183,9 +192,11 @@ class FirstRateFuturesLoader:
             "futures.continuous_5m_execution": continuous_exec,
             "futures.continuous_eod_research": continuous_eod,
         }
+        for dataset, frame in dataset_frames.items():
+            if frame.empty:
+                dataset_frames[dataset] = frame.reindex(columns=_artifact_columns(dataset))
 
-        dataset_paths = self._write_outputs(dataset_frames, roll_schedule)
-        manifest_path = self._write_manifest(dataset_frames, dataset_paths)
+        dataset_paths, manifest_path = self._write_outputs(dataset_frames, roll_schedule)
 
         return FirstRateFuturesArtifacts(
             artifact_root=self.config.artifact_root,
@@ -268,13 +279,7 @@ class FirstRateFuturesLoader:
         contract: _ContractFile,
         metadata: FirstRateFuturesRootMetadata,
     ) -> pd.DataFrame:
-        df = pd.read_csv(
-            contract.path,
-            header=None,
-            names=["timestamp", "open", "high", "low", "close", "volume"],
-        )
-        if df.shape[1] != 6:
-            raise ValueError(f"Expected 6 columns in {contract.path.name}, got {df.shape[1]}")
+        df = read_bar_text(contract.path, time_columns=["timestamp"], value_columns=_OHLCV)
         if df.empty:
             raise ValueError(f"Contract file is empty: {contract.path.name}")
 
@@ -282,7 +287,7 @@ class FirstRateFuturesLoader:
         if raw_ts.isna().any():
             raise ValueError(f"Found unparsable timestamps in {contract.path.name}")
         bar_start_local = raw_ts.dt.tz_localize(
-            metadata.timezone,
+            self.config.source_timezone,
             ambiguous="infer",
             nonexistent="shift_forward",
         )
@@ -297,11 +302,11 @@ class FirstRateFuturesLoader:
                 "venue": metadata.venue,
                 "source_file": contract.path.name,
                 "bar_start_utc": bar_start_utc,
-                "open": pd.to_numeric(df["open"], errors="raise") * metadata.price_scale,
-                "high": pd.to_numeric(df["high"], errors="raise") * metadata.price_scale,
-                "low": pd.to_numeric(df["low"], errors="raise") * metadata.price_scale,
-                "close": pd.to_numeric(df["close"], errors="raise") * metadata.price_scale,
-                "volume": pd.to_numeric(df["volume"], errors="raise").astype(float),
+                "open": df["open"] * metadata.price_scale,
+                "high": df["high"] * metadata.price_scale,
+                "low": df["low"] * metadata.price_scale,
+                "close": df["close"] * metadata.price_scale,
+                "volume": df["volume"].astype(float),
             }
         ).sort_values("bar_start_utc")
         frame["bar_end_utc"] = frame["bar_start_utc"] + pd.Timedelta(minutes=self.config.bar_minutes)
@@ -321,26 +326,22 @@ class FirstRateFuturesLoader:
         if sparse.empty:
             return sparse.copy()
 
-        session_dates = sorted(pd.Timestamp(value) for value in sparse["session_date"].drop_duplicates())
-        grids = [
-            _session_bar_starts_utc(
-                session_date,
-                metadata,
-                bar_minutes=self.config.bar_minutes,
+        sparse_by_start = sparse.set_index("bar_start_utc")
+        grids = []
+        for session_date, session_bars in sparse.groupby("session_date", sort=True):
+            grid = _session_bar_starts_utc(
+                pd.Timestamp(session_date), metadata, bar_minutes=self.config.bar_minutes,
             )
-            for session_date in session_dates
-        ]
-        if grids:
-            full_index = pd.DatetimeIndex(sorted({ts for grid in grids for ts in grid}))
-        else:
-            full_index = pd.DatetimeIndex([], dtype="datetime64[ns, UTC]")
+            if grid.isin(session_bars["bar_start_utc"]).any():
+                grids.append(grid)
+        if not grids:
+            return pd.DataFrame()
 
-        first_obs = sparse["bar_start_utc"].min()
-        last_obs = sparse["bar_start_utc"].max()
-        full_index = full_index[(full_index >= first_obs) & (full_index <= last_obs)]
-
-        dense = sparse.set_index("bar_start_utc").reindex(full_index)
-        observed_mask = dense["close"].notna()
+        full_index = grids[0].append(grids[1:])
+        observed = full_index.intersection(sparse_by_start.index)
+        full_index = full_index[(full_index >= observed.min()) & (full_index <= observed.max())]
+        dense = sparse_by_start.reindex(full_index)
+        observed_mask = full_index.isin(observed)
         prev_close = dense["close"].ffill()
 
         for column in ("open", "high", "low", "close"):
@@ -365,13 +366,11 @@ class FirstRateFuturesLoader:
     def _build_eod_frame(
         self,
         dense: pd.DataFrame,
-        sparse: pd.DataFrame,
         metadata: FirstRateFuturesRootMetadata,
     ) -> pd.DataFrame:
         if dense.empty:
             return pd.DataFrame()
 
-        observed_counts = sparse.groupby("session_date").size().to_dict()
         rows: list[dict[str, object]] = []
         for session_date, group in dense.groupby("session_date", sort=True):
             group = group.sort_values("bar_start_utc")
@@ -396,7 +395,7 @@ class FirstRateFuturesLoader:
                     "close": float(group["close"].iloc[-1]),
                     "volume": float(group["volume"].sum()),
                     "bar_count": int(len(group)),
-                    "observed_bar_count": int(observed_counts.get(session_date, 0)),
+                    "observed_bar_count": int((~group["is_synthetic_bar"]).sum()),
                     "expected_bar_count": int(expected_bars),
                     "is_partial_session": bool(len(group) < expected_bars),
                 }
@@ -422,26 +421,29 @@ class FirstRateFuturesLoader:
             )
 
         rows: list[dict[str, object]] = []
-        for root_symbol, contracts in contract_catalog.groupby("root_symbol", sort=True):
+        usable = contract_catalog.dropna(subset=["first_session_date"])
+        for root_symbol, contracts in usable.groupby("root_symbol", sort=True):
             contracts = contracts.sort_values(["contract_year", "contract_month"]).reset_index(drop=True)
             current_contract_id = str(contracts.iloc[0]["contract_id"])
             current_start = pd.Timestamp(contracts.iloc[0]["first_session_date"])
             rolled_from_contract_id: str | None = None
 
-            for i in range(len(contracts) - 1):
-                current_id = str(contracts.iloc[i]["contract_id"])
-                next_id = str(contracts.iloc[i + 1]["contract_id"])
-                current_eod = contract_eod[contract_eod["contract_id"] == current_id].sort_values("session_date")
-                next_eod = contract_eod[contract_eod["contract_id"] == next_id].sort_values("session_date")
-                if current_eod.empty or next_eod.empty:
+            for next_id in contracts["contract_id"].iloc[1:]:
+                current_eod = contract_eod[
+                    (contract_eod["contract_id"] == current_contract_id)
+                    & (contract_eod["session_date"] >= current_start)
+                ]
+                next_eod = contract_eod[contract_eod["contract_id"] == next_id]
+                transition = self._find_roll_transition(current_eod, next_eod)
+                if transition is None:
                     continue
 
-                trigger_date, next_start, reason = self._find_roll_transition(current_eod, next_eod)
+                trigger_date, next_start, reason = transition
                 current_end = current_eod[current_eod["session_date"] < next_start]["session_date"].max()
                 rows.append(
                     {
                         "root_symbol": root_symbol,
-                        "active_contract_id": current_id,
+                        "active_contract_id": current_contract_id,
                         "start_session_date": current_start,
                         "end_session_date": current_end,
                         "rolled_from_contract_id": rolled_from_contract_id,
@@ -449,7 +451,7 @@ class FirstRateFuturesLoader:
                         "roll_reason": reason,
                     }
                 )
-                rolled_from_contract_id = current_id
+                rolled_from_contract_id = current_contract_id
                 current_contract_id = next_id
                 current_start = next_start
 
@@ -476,11 +478,11 @@ class FirstRateFuturesLoader:
         self,
         current_eod: pd.DataFrame,
         next_eod: pd.DataFrame,
-    ) -> tuple[pd.Timestamp, pd.Timestamp, str]:
+    ) -> tuple[pd.Timestamp, pd.Timestamp, str] | None:
         overlap = current_eod[["session_date", "volume"]].merge(
             next_eod[["session_date", "volume"]],
             on="session_date",
-            how="inner",
+            how="outer",
             suffixes=("_current", "_next"),
         ).sort_values("session_date")
 
@@ -495,23 +497,15 @@ class FirstRateFuturesLoader:
                 trigger_date = pd.Timestamp(row.session_date)
                 break
 
+        reason = "volume_crossover"
         if trigger_date is None:
             trigger_date = pd.Timestamp(current_eod["session_date"].max())
-            next_dates = next_eod[next_eod["session_date"] > trigger_date]["session_date"]
-            next_start = (
-                pd.Timestamp(next_dates.min())
-                if not next_dates.empty
-                else pd.Timestamp(next_eod["session_date"].min())
-            )
-            return trigger_date, next_start, "fallback_last_session"
+            reason = "fallback_last_session"
 
         next_dates = next_eod[next_eod["session_date"] > trigger_date]["session_date"]
-        next_start = (
-            pd.Timestamp(next_dates.min())
-            if not next_dates.empty
-            else pd.Timestamp(next_eod["session_date"].min())
-        )
-        return trigger_date, next_start, "volume_crossover"
+        if next_dates.empty:
+            return None
+        return trigger_date, pd.Timestamp(next_dates.min()), reason
 
     def _build_continuous_execution(
         self,
@@ -572,8 +566,10 @@ class FirstRateFuturesLoader:
                 if pd.notna(row["rolled_from_contract_id"]):
                     subset.loc[first_subset_row, "roll_flag"] = True
                     new_open = _as_float(subset.iloc[0]["open"])
-                    prior_close = 1.0 if prior_end_row is None else _as_float(prior_end_row["close"])
-                    factor = 1.0 if prior_close == 0 else new_open / prior_close
+                    prior_close = 0.0 if prior_end_row is None else _as_float(prior_end_row["close"])
+                    factor = new_open / prior_close if prior_close else 1.0
+                    if not math.isfinite(factor) or factor <= 0:
+                        factor = 1.0
                     roll_events.append(
                         _RollEvent(
                             root_symbol=root_symbol,
@@ -614,30 +610,23 @@ class FirstRateFuturesLoader:
         self,
         dataset_frames: dict[str, pd.DataFrame],
         roll_schedule: pd.DataFrame,
-    ) -> dict[str, Path]:
-        paths: dict[str, Path] = {}
-        self.config.artifact_root.mkdir(parents=True, exist_ok=True)
-        (self.config.artifact_root / "manifests").mkdir(parents=True, exist_ok=True)
+    ) -> tuple[dict[str, Path], Path]:
+        root = self.config.artifact_root
+        paths = {dataset: root / path for dataset, path in _DATASET_PATHS.items()}
+        paths["roll_schedule"] = root / _ROLL_SCHEDULE_PATH
+        manifest_path = root / _MANIFEST_PATH
+        frames = {paths[dataset]: frame for dataset, frame in dataset_frames.items()}
+        frames[paths["roll_schedule"]] = roll_schedule
+        frames[manifest_path] = self._build_manifest(dataset_frames, paths)
 
-        for dataset, spec in DATASET_SPECS.items():
-            out_dir = self.config.artifact_root / spec["dir"]
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / "data.parquet"
-            dataset_frames[dataset].to_parquet(out_path, index=False)
-            paths[dataset] = out_path
+        publish_parquet(root, frames)
+        return paths, manifest_path
 
-        roll_dir = self.config.artifact_root / "roll_schedules"
-        roll_dir.mkdir(parents=True, exist_ok=True)
-        roll_path = roll_dir / "data.parquet"
-        roll_schedule.to_parquet(roll_path, index=False)
-        paths["roll_schedule"] = roll_path
-        return paths
-
-    def _write_manifest(
-        self,
+    @staticmethod
+    def _build_manifest(
         dataset_frames: dict[str, pd.DataFrame],
         dataset_paths: dict[str, Path],
-    ) -> Path:
+    ) -> pd.DataFrame:
         manifest_rows: list[dict[str, object]] = []
         for dataset, frame in dataset_frames.items():
             spec = DATASET_SPECS[dataset]
@@ -662,7 +651,4 @@ class FirstRateFuturesLoader:
                     }
                 )
 
-        manifest = pd.DataFrame(manifest_rows)
-        manifest_path = self.config.artifact_root / "manifests" / "entity_manifest.parquet"
-        manifest.to_parquet(manifest_path, index=False)
-        return manifest_path
+        return pd.DataFrame(manifest_rows, columns=_MANIFEST_COLUMNS)

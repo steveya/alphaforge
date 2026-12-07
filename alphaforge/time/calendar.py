@@ -38,22 +38,16 @@ class TradingCalendar:
         session_label may be a session label returned by sessions() (tz-aware UTC midnight)
         or a date-like string / Timestamp.
         """
-        ts = pd.Timestamp(session_label)
-        if ts.tzinfo is None:
-            ts = ts.tz_localize("UTC")
-        # convert to local timezone and take that date's 09:30 local
-        local = ts.tz_convert(self.tz).normalize()
-        open_local = local + pd.Timedelta(hours=9, minutes=30)
-        return open_local.tz_convert("UTC")
+        # A session label names a calendar date, not an instant to convert.
+        local_date = pd.Timestamp(pd.Timestamp(session_label).date())
+        open_local = local_date + pd.Timedelta(hours=9, minutes=30)
+        return open_local.tz_localize(self.tz).tz_convert("UTC")
 
     def session_close_utc(self, session_label: pd.Timestamp | str) -> pd.Timestamp:
         """Return session close as tz-aware UTC Timestamp (default 16:00 local -> UTC)."""
-        ts = pd.Timestamp(session_label)
-        if ts.tzinfo is None:
-            ts = ts.tz_localize("UTC")
-        local = ts.tz_convert(self.tz).normalize()
-        close_local = local + pd.Timedelta(hours=16)
-        return close_local.tz_convert("UTC")
+        local_date = pd.Timestamp(pd.Timestamp(session_label).date())
+        close_local = local_date + pd.Timedelta(hours=16)
+        return close_local.tz_localize(self.tz).tz_convert("UTC")
 
     def trading_minutes_utc(
         self, start_utc: pd.Timestamp, end_utc: pd.Timestamp, freq: str = "5min"
@@ -69,8 +63,10 @@ class TradingCalendar:
         if e.tzinfo is None:
             e = e.tz_localize("UTC")
 
-        # session labels between s and e (based on UTC session labels)
-        sessions = self.sessions(str(s.date()), str(e.date()))
+        # Choose exchange dates touched by the requested interval.
+        sessions = self.sessions(
+            str(s.tz_convert(self.tz).date()), str(e.tz_convert(self.tz).date())
+        )
 
         pieces = []
         for sess in sessions:

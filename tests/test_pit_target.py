@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+from alphaforge.pit.adapters.base import PITAdapter
 from alphaforge.pit.target import (
     TargetPolicy,
     get_quarterly_release_observation_stream,
@@ -284,6 +285,32 @@ class TestListQuarterlyTargetReleasesAsof:
 
 
 class TestListQuarterlyMulti:
+    def test_inherited_optional_batch_method_falls_back(self):
+        class SingleOnlyAdapter(PITAdapter):
+            name = "single_only"
+
+            def supports_pit(self, series_id):
+                return True
+
+            def list_vintages(self, series_id):
+                return []
+
+            def fetch_asof(self, *args, **kwargs):
+                return []
+
+            def list_pit_observations_asof(self, *, series_key, obs_date, asof_date):
+                releases = _make_releases([1.5])
+                releases["obs_date"] = pd.Timestamp(obs_date, tz="UTC")
+                return releases
+
+        result = list_quarterly_target_releases_asof_multi(
+            SingleOnlyAdapter(), series_key="GDP", ref_quarters=["2024Q1", "2024Q2"],
+            asof_date=date(2024, 12, 31),
+        )
+        for ref, expected_day in [("2024Q1", "2024-03-31"), ("2024Q2", "2024-06-30")]:
+            assert result[ref]["value"].tolist() == [1.5]
+            assert result[ref]["obs_date"].tolist() == [pd.Timestamp(expected_day, tz="UTC")]
+
     def test_fallback_to_single(self):
         releases = _make_releases([1.5])
         adapter = MagicMock(spec=["list_pit_observations_asof"])

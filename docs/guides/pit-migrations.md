@@ -12,6 +12,73 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Unreleased parser and loader corrections
+
+- Refetch BEA PCE, SIDRA IPCA, EIA national gasoline and affected B3 monetary
+  volume and CoT FX series. Rebuild downstream data that used the prior labels,
+  filters or units. The public-web source catalog lists the corrected IDs and
+  provider options.
+- Built-in DTCC adapters use new cache identities for cutoff-specific daily
+  aggregates. Reacquire and rebuild any persisted history that used the old
+  daily publication timestamps. Current-only public exports now use retrieval
+  time where historical release evidence is unavailable.
+- For durable PIT writes, pass timezone-aware release instants representable
+  in microseconds. Finer timestamps raise a validation error before insertion.
+  Review previously ingested data if its upstream clock supplied finer
+  timestamps, since earlier storage could have rounded them down.
+- Regenerate First Rate futures artifacts to pick up corrected venue session
+  times, grids and roll schedules.
+
+### Unreleased acquisition contracts — 2026-09-16
+
+- Acquired results now declare observations, a selected snapshot or release-backed
+  revisions, together with availability basis and precision. `is_pit=True`
+  alone does not establish release history. FRED selected snapshots must not
+  be promoted as if their vintage labels were original release timestamps.
+- Use `ingest_fetch_result(pit, result)` for explicit durable promotion of a
+  complete release-backed revision result. Snapshot, unknown and partial results
+  are rejected before writes. Timestamp precision preserves aware instants;
+  date-only releases default to rejection and require
+  `date_availability="next_day"` to become available at the following UTC
+  midnight, with the original date preserved in lineage. Raw strict PIT upsert
+  rules remain unchanged.
+- Older custom adapters and the first five positional `FetchResult` fields
+  remain usable for default acquisition. Add a descriptor and explicit result
+  guarantees before using the new ingestion boundary. The legacy date-based
+  `SourceAdapterPITCompat` bridge now rejects missing descriptors and incompatible
+  timestamp/observation contracts before fetching; it does not provide vintage
+  discovery or establish intraday release availability.
+- Select `entity=` for multi-series extraction and `value_column=` for market
+  fields. A selected snapshot can be extracted only at its own cutoff (the same
+  UTC date for date precision). Fetching and prefetching continue to affect the
+  acquisition cache only; durable writes require the explicit ingestion call.
+
+See the [data sources guide](data-sources.md#explicit-durable-pit-ingestion) for
+ingestion examples, cache namespace upgrades, policy migration and capability
+checks.
+
+### Unreleased correctness fixes — 2026-09-11
+
+- Derived values that later become unavailable now produce null invalidation
+  revisions. Snapshots preserve those nulls, including same-vintage corrections
+  and downstream pipelines/graphs. Initial warm-up nulls remain omitted; strict
+  raw ingestion still rejects null required fields.
+- Existing persisted derived histories are not repaired automatically. Rerun the
+  corresponding transform, pipeline or expression graph over the affected
+  as-of range, including the first invalidating release. Repeated runs preserve
+  invalidations with either overwrite setting.
+- Experimental revision-path window calculations now use all prior revision
+  history before restricting output to an incremental watermark. Recompute
+  affected incremental outputs; `allow_experimental=True` remains required.
+- Vintage selection compares UTC instants, interpreting plain dates and naive
+  datetimes as UTC. Optional batch release lookups fall back to supported single
+  requests. No caller signature changes are required for these fixes.
+- Canonical adapter cache reads require recorded acquisition coverage, preserve
+  complete columns, and enforce observation bounds and PIT cutoffs. Legacy cache
+  rows without acquisition metadata are refetched rather than trusted as full
+  history. Rebuild dependent datasets if they previously consumed leaked or
+  incomplete cached observations.
+
 ### Version 2.2.0
 
 - **Date:** 2026-04-05

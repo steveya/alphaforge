@@ -5,7 +5,7 @@
     frequency: "daily"
     data:
       - "value"
-    facets[product][]: "EPCWTI"
+    facets[series][]: "RWTC"
 - entity_id: "EIA:GASOLINE:US:W"
   description: "US regular gasoline retail price weekly"
   route: "petroleum/pri/gnd"
@@ -13,3 +13,4 @@
     frequency: "weekly"
     data:
       - "value"
+    facets[series][]: "EMM_EPMR_PTE_NUS_DPG"

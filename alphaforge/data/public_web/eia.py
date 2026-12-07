@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -42,61 +43,99 @@ class EIADataSource(RegistryApiSourceBase):
             self.TABLE: single_value_schema(self.TABLE)
         }
 
-    def _call(self, config: dict, q: Query) -> dict:
+    def _call(self, config: dict, q: Query, *, value_column: str) -> list[dict]:
         route = str(config.get("route", ""))
         params = dict(config.get("params", {}))
+        params.pop("data", None)
+        params["data[]"] = value_column
         params["api_key"] = self._api_key
-        if q.start is not None:
-            params["start"] = q.start.strftime("%Y-%m-%d")
-        if q.end is not None:
-            params["end"] = q.end.strftime("%Y-%m-%d")
-        url = f"{self._base_url}/{route}/data/?{urlencode(params, doseq=True)}"
-        payload = self._http.get_bytes(
-            url=url, source="eia", artifact_name=f"{route.replace('/','_')}.json"
-        )
-        return json.loads(payload.decode("utf-8"))
+        frequency = str(params.get("frequency", ""))
+        for bound in ("start", "end"):
+            timestamp = getattr(q, bound)
+            if timestamp is None:
+                continue
+            if frequency == "quarterly":
+                params[bound] = f"{timestamp.year}-Q{timestamp.quarter}"
+            else:
+                date_format = {
+                    "monthly": "%Y-%m", "annual": "%Y", "hourly": "%Y-%m-%dT%H"
+                }.get(frequency, "%Y-%m-%d")
+                params[bound] = timestamp.strftime(date_format)
+        params.setdefault("sort[0][column]", "period")
+        params.setdefault("sort[0][direction]", "asc")
+
+        rows: list[dict] = []
+        offset = int(params.get("offset", 0))
+        while True:
+            url = f"{self._base_url}/{route}/data/?{urlencode(params, doseq=True)}"
+            payload = self._http.get_bytes(
+                url=url, source="eia", artifact_name=f"{route.replace('/','_')}.json"
+            )
+            response = json.loads(payload.decode("utf-8")).get("response")
+            if not isinstance(response, dict):
+                raise ValueError("EIA response is missing the data envelope")
+            page = response.get("data", [])
+            rows.extend(page)
+            offset += len(page)
+            total = response.get("total")
+            if total is None or offset >= int(total):
+                return rows
+            if not page:
+                raise ValueError("EIA pagination ended before all advertised rows were returned")
+            params["offset"] = offset
 
     @staticmethod
     def _parse_date(value: str) -> pd.Timestamp | None:
-        txt = str(value)
-        for fmt in ["%Y-%m-%d", "%Y-%m", "%Y"]:
-            try:
-                ts = pd.Timestamp.strptime(txt, fmt).tz_localize("UTC")
-                if fmt == "%Y-%m":
-                    ts = ts + pd.offsets.MonthEnd(0)
-                elif fmt == "%Y":
-                    ts = pd.Timestamp(year=ts.year, month=12, day=31, tz="UTC")
-                return ts
-            except Exception:
-                pass
-        return pd.to_datetime(txt, errors="coerce", utc=True)
+        text = value.strip()
+        quarter = re.fullmatch(r"(\d{4})-Q([1-4])", text)
+        if quarter:
+            text = f"{quarter[1]}-{int(quarter[2]) * 3:02d}"
+        if re.fullmatch(r"\d{4}", text):
+            text = f"{text}-12"
+        if re.fullmatch(r"\d{4}-\d{2}", text):
+            date = pd.to_datetime(text, format="%Y-%m", errors="coerce", utc=True)
+            return date + pd.offsets.MonthEnd(0)
+        return pd.to_datetime(text, errors="coerce", utc=True)
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         if not self._api_key:
             raise ValueError("EIA API key required via EIA_API_KEY or constructor arg")
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
             q,
             error_message="EIADataSource requires q.entities registry keys",
         ):
-            payload = self._call(cfg, q)
-            for row in payload.get("response", {}).get("data", []):
+            params = cfg.get("params", {})
+            value_columns = params.get("data[]", params.get("data", ["value"]))
+            if isinstance(value_columns, str):
+                value_columns = [value_columns]
+            if len(value_columns) != 1:
+                raise ValueError(f"EIA entity {entity!r} must select one data column")
+            value_column = value_columns[0]
+            provider_rows = self._call(cfg, q, value_column=value_column)
+            asof_utc = self._asof_utc(q)
+            series = {row["series"] for row in provider_rows if row.get("series") is not None}
+            if len(series) > 1:
+                raise ValueError(f"EIA entity {entity!r} must select one series")
+            requested_series = params.get("facets[series][]")
+            if isinstance(requested_series, str) and series - {requested_series}:
+                raise ValueError(f"EIA returned a different series for entity {entity!r}")
+            observed_dates: set[pd.Timestamp] = set()
+            for row in provider_rows:
                 date = self._parse_date(str(row.get("period", "")))
                 if date is None or pd.isna(date):
                     continue
-                value = row.get("value")
-                if value is None:
-                    candidates = [v for k, v in row.items() if k not in {"period"}]
-                    value = candidates[0] if candidates else None
+                if date in observed_dates:
+                    raise ValueError(f"EIA entity {entity!r} has duplicate observation date {date}")
+                observed_dates.add(date)
                 rows.append(
                     {
                         "date": date,
                         "entity_id": str(entity),
-                        "value": pd.to_numeric(value, errors="coerce"),
+                        "value": pd.to_numeric(row.get(value_column), errors="coerce"),
                         "asof_utc": asof_utc,
                     }
                 )

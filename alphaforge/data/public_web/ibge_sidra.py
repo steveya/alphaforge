@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import pandas as pd
 
@@ -22,7 +22,7 @@ class IBGESidraDataSource(RegistryApiSourceBase):
         *,
         http_client: CachedHttpClient | None = None,
         cache_dir: str | Path | None = None,
-        base_url: str = "https://api.sidra.ibge.gov.br/values",
+        base_url: str = "https://apisidra.ibge.gov.br/values",
         registry_entries: list[dict] | None = None,
         registry_path: str | Path | None = None,
     ) -> None:
@@ -47,31 +47,34 @@ class IBGESidraDataSource(RegistryApiSourceBase):
             table = cfg.get("table", "")
             variable = cfg.get("variable", "")
             period = cfg.get("period", "all")
-            geo = params.pop("geo", "1")
-            path = f"/t/{table}/n{geo}/v/{variable}/p/{period}"
+            level = params.pop("geo", "1")
+            location = params.pop("location", "1" if str(level) == "1" else "all")
+            path = f"/t/{table}/n{level}/{location}/v/{variable}/p/{period}"
             qs = urlencode(params, doseq=True)
-            url = f"{self._base_url}{path}" + (f"?{qs}" if qs else "")
+            url = self._base_url + quote(path, safe="/,") + (f"?{qs}" if qs else "")
         payload = self._http.get_bytes(
             url=url,
             source="ibge_sidra",
             artifact_name=f"{cfg.get('table','sidra')}.json",
         )
         parsed = json.loads(payload.decode("utf-8", errors="ignore"))
-        return parsed if isinstance(parsed, list) else []
+        if not isinstance(parsed, list):
+            raise ValueError("SIDRA response did not return a list of observations")
+        return parsed
 
     @staticmethod
     def _parse_period(value: str) -> pd.Timestamp | None:
-        txt = str(value)
-        if len(txt) == 6 and txt.isdigit():
-            return pd.Timestamp(
-                year=int(txt[:4]), month=int(txt[4:6]), day=1, tz="UTC"
-            ) + pd.offsets.MonthEnd(0)
-        return pd.to_datetime(txt, errors="coerce", utc=True)
+        text = str(value).strip()
+        if len(text) == 6 and text.isdigit():
+            text = f"{text[:4]}-{text[4:]}"
+        if len(text) == 7 and text[4] == "-":
+            date = pd.to_datetime(text, format="%Y-%m", errors="coerce", utc=True)
+            return date + pd.offsets.MonthEnd(0)
+        return pd.to_datetime(text, errors="coerce", utc=True)
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for entity, cfg in self._iter_entity_configs(
@@ -79,9 +82,12 @@ class IBGESidraDataSource(RegistryApiSourceBase):
             error_message="IBGESidraDataSource requires q.entities registry keys",
         ):
             data = self._call(cfg)
+            asof_utc = self._asof_utc(q)
             for row in data:
-                period = row.get("D3C") or row.get("Mês (Código)") or row.get("V")
-                value = row.get("V") or row.get("Valor")
+                period = row.get("D3C") or row.get("Mês (Código)")
+                value = row.get("V")
+                if value is None or value == "":
+                    value = row.get("Valor")
                 date = self._parse_period(str(period))
                 if date is None or pd.isna(date):
                     continue

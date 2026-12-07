@@ -12,7 +12,7 @@ from .tabular import (
     TabularDocumentSourceBase,
     resolved_text_series,
 )
-from .utils import first_existing, make_entity_id
+from .utils import make_entity_id
 
 
 class CMEProductSlateSource(TabularDocumentSourceBase):
@@ -62,6 +62,7 @@ class CMEProductSlateSource(TabularDocumentSourceBase):
             url=self._csv_url,
             source="cme_productslate",
             artifact_name="productslate.csv",
+            dtype=str,
         )
 
     def _build_entity_id(self, row: pd.Series) -> str:
@@ -96,16 +97,15 @@ class CMEProductSlateSource(TabularDocumentSourceBase):
             default="",
         )
 
-        asset_col = first_existing(raw, "asset_class", "assetclass", "asset")
-        sub_asset_col = first_existing(
-            raw, "sub_asset_class", "subassetclass", "sub_asset"
+        out["asset_class"] = resolved_text_series(
+            raw, ["asset_class", "assetclass", "asset"], default=""
         )
-        out["asset_class"] = raw[asset_col].astype(str) if asset_col else ""
-        out["sub_asset_class"] = raw[sub_asset_col].astype(str) if sub_asset_col else ""
+        out["sub_asset_class"] = resolved_text_series(
+            raw, ["sub_asset_class", "subassetclass", "sub_asset"], default=""
+        )
 
         for optional_col in ["globex_symbol", "clearing_code", "mic"]:
-            src_col = first_existing(raw, optional_col)
-            out[optional_col] = raw[src_col].astype(str) if src_col else ""
+            out[optional_col] = resolved_text_series(raw, [optional_col], default="")
 
         now_utc = self._asof_utc(q)
         out["date"] = now_utc.normalize()

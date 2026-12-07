@@ -7,18 +7,57 @@ PIT data goes to ``cache_pit_observations``, non-PIT to
 
 from __future__ import annotations
 
+import json
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from typing import Optional
 
 import duckdb
 import pandas as pd
 
+from .contracts import AvailabilityPrecision, FetchPolicy, resolve_fetch_policy
+from .query import Query
 from .types import CacheManifest, StaleDataWarning
 
 _PIT_TABLE = "cache_pit_observations"
 _MARKET_TABLE = "cache_market_observations"
 _MANIFEST_TABLE = "cache_manifest"
+_FETCH_TABLE = "cache_fetches"
+
+
+def filter_observations(
+    df: pd.DataFrame, query: Query, *, availability_precision: AvailabilityPrecision = "timestamp"
+) -> pd.DataFrame:
+    """Apply canonical observation bounds and availability without changing dtypes."""
+    out = df.copy()
+    if "obs_date" in out:
+        obs_dates = pd.to_datetime(out["obs_date"], utc=True, format="mixed")
+        mask = pd.Series(True, index=out.index)
+        if query.start is not None:
+            mask &= obs_dates >= query.start
+        if query.end is not None:
+            mask &= obs_dates <= query.end
+        out = out.loc[mask]
+    if query.entities is not None and "series_key" in out:
+        out = out[out["series_key"].isin(query.entities)]
+    if query.asof is not None and "asof_utc" in out:
+        available = pd.to_datetime(out["asof_utc"], utc=True, format="mixed")
+        cutoff = query.asof
+        if availability_precision == "date":
+            available = available.dt.normalize()
+            cutoff = cutoff.normalize()
+        out = out[available <= cutoff]
+    sort_cols = [c for c in ("series_key", "obs_date", "asof_utc") if c in out]
+    if sort_cols:
+        out = out.drop_duplicates(sort_cols, keep="last").sort_values(sort_cols, kind="stable")
+    return out.reset_index(drop=True)
+
+
+def _utc_naive(ts: pd.Timestamp | None) -> pd.Timestamp | None:
+    return pd.to_datetime(ts, utc=True).tz_localize(None) if ts is not None else None
 
 
 class CacheLayer:
@@ -28,11 +67,22 @@ class CacheLayer:
     ----------
     conn : duckdb.DuckDBPyConnection
         An open DuckDB connection (in-memory or file-backed).
+    namespace : str
+        Stable identity for the configured source. Legacy rows belong to
+        ``"default"``; namespaces isolate observations, acquisitions, and manifests.
     """
 
-    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+    def __init__(self, conn: duckdb.DuckDBPyConnection, *, namespace: str = "default") -> None:
+        if not isinstance(namespace, str) or not namespace:
+            raise ValueError("Cache namespace must be a nonempty string.")
         self._conn = conn
+        self._namespace = namespace
         self._ensure_tables()
+
+    @property
+    def namespace(self) -> str:
+        """Stable configured-source identity used by this cache instance."""
+        return self._namespace
 
     # ------------------------------------------------------------------
     # Table setup
@@ -46,7 +96,8 @@ class CacheLayer:
                 asof_utc    TIMESTAMP NOT NULL,
                 value       DOUBLE,
                 source      TEXT NOT NULL,
-                dataset     TEXT NOT NULL
+                dataset     TEXT NOT NULL,
+                namespace   TEXT NOT NULL DEFAULT 'default'
             )
         """)
         self._conn.execute(f"""
@@ -55,7 +106,8 @@ class CacheLayer:
                 obs_date    TIMESTAMP NOT NULL,
                 value       DOUBLE,
                 source      TEXT NOT NULL,
-                dataset     TEXT NOT NULL
+                dataset     TEXT NOT NULL,
+                namespace   TEXT NOT NULL DEFAULT 'default'
             )
         """)
         self._conn.execute(f"""
@@ -67,13 +119,92 @@ class CacheLayer:
                 entity_keys  TEXT,
                 min_obs_date TIMESTAMP,
                 max_obs_date TIMESTAMP,
-                UNIQUE(dataset, source)
+                namespace TEXT NOT NULL DEFAULT 'default',
+                UNIQUE(dataset, source, namespace)
             )
         """)
+        # Acquisitions retain complete frames and their actual request coverage.
+        # Legacy observation rows deliberately do not imply complete coverage.
+        self._conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_FETCH_TABLE} (
+                dataset TEXT NOT NULL,
+                source TEXT NOT NULL,
+                series_key TEXT,
+                is_pit BOOLEAN NOT NULL,
+                variant TEXT NOT NULL,
+                range_start TIMESTAMP,
+                range_end TIMESTAMP,
+                populated_at TIMESTAMP NOT NULL,
+                payload BLOB NOT NULL,
+                namespace TEXT NOT NULL DEFAULT 'default'
+            )
+        """)
+        self._migrate_namespace_schema()
+        self._conn.execute(f"ALTER TABLE {_MANIFEST_TABLE} ADD COLUMN IF NOT EXISTS entity_keys_json TEXT")
+
+    def _migrate_namespace_schema(self) -> None:
+        """Keep pre-namespace rows accessible only through the default namespace."""
+        tables = (_PIT_TABLE, _MARKET_TABLE, _FETCH_TABLE, _MANIFEST_TABLE)
+        legacy_tables = [
+            table
+            for table in tables
+            if "namespace" not in {
+                row[1] for row in self._conn.execute(f"PRAGMA table_info('{table}')").fetchall()
+            }
+        ]
+        if not legacy_tables:
+            return
+        self._conn.execute("BEGIN TRANSACTION")
+        try:
+            for table in legacy_tables:
+                if table != _MANIFEST_TABLE:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN namespace TEXT DEFAULT 'default'"
+                    )
+            if _MANIFEST_TABLE in legacy_tables:
+                # DuckDB cannot alter a UNIQUE constraint in place.
+                migrated = "_cache_manifest_namespace_migration"
+                self._conn.execute(f"""
+                    CREATE TABLE {migrated} (
+                        dataset TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        populated_at TIMESTAMP NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        entity_keys TEXT,
+                        min_obs_date TIMESTAMP,
+                        max_obs_date TIMESTAMP,
+                        namespace TEXT NOT NULL DEFAULT 'default',
+                        UNIQUE(dataset, source, namespace)
+                    )
+                """)
+                columns = "dataset, source, populated_at, row_count, entity_keys, min_obs_date, max_obs_date"
+                self._conn.execute(
+                    f"INSERT INTO {migrated} ({columns}) SELECT {columns} FROM {_MANIFEST_TABLE}"
+                )
+                self._conn.execute(f"DROP TABLE {_MANIFEST_TABLE}")
+                self._conn.execute(f"ALTER TABLE {migrated} RENAME TO {_MANIFEST_TABLE}")
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
 
     # ------------------------------------------------------------------
     # Store
     # ------------------------------------------------------------------
+
+    @contextmanager
+    def _write_transaction(self, *, has_rows: bool) -> Iterator[None]:
+        self._conn.execute("BEGIN TRANSACTION")
+        try:
+            yield
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        finally:
+            # DuckDB cannot unregister a relation while the transaction is aborted.
+            if has_rows:
+                self._conn.unregister("_cache_insert")
 
     def store(
         self,
@@ -83,7 +214,20 @@ class CacheLayer:
         source: str,
         is_pit: bool,
     ) -> None:
-        """Persist data to the appropriate cache table and update manifest."""
+        """Upsert observation identities and update the aggregate manifest."""
+        with self._write_transaction(has_rows=not df.empty):
+            self._store_observations(df, dataset=dataset, source=source, is_pit=is_pit)
+            if not df.empty:
+                # A legacy write does not describe query coverage or variants.
+                # Discard affected snapshots rather than serve an older payload.
+                self._conn.execute(
+                    f"DELETE FROM {_FETCH_TABLE} WHERE dataset = ? AND source = ? AND namespace = ?",
+                    [dataset, source, self._namespace],
+                )
+
+    def _store_observations(
+        self, df: pd.DataFrame, *, dataset: str, source: str, is_pit: bool
+    ) -> None:
         if df.empty:
             return
 
@@ -94,45 +238,54 @@ class CacheLayer:
         insert_df = df.copy()
         insert_df["source"] = source
         insert_df["dataset"] = dataset
+        insert_df["namespace"] = self._namespace
+        if not is_pit and "value" not in insert_df and "close" in insert_df:
+            insert_df["value"] = insert_df["close"]
 
         if is_pit:
-            cols = ["series_key", "obs_date", "asof_utc", "value", "source", "dataset"]
+            cols = ["series_key", "obs_date", "asof_utc", "value", "source", "dataset", "namespace"]
         else:
-            cols = ["series_key", "obs_date", "value", "source", "dataset"]
+            cols = ["series_key", "obs_date", "value", "source", "dataset", "namespace"]
 
         insert_df = insert_df[cols]
-
-        # Upsert: for simplicity, append (no dedup at cache level — adapters
-        # are responsible for providing clean data).
+        for col in ("obs_date", "asof_utc"):
+            if col in insert_df:
+                dates = pd.to_datetime(insert_df[col], utc=True, format="mixed")
+                if dates.dt.nanosecond.fillna(0).ne(0).any():
+                    raise ValueError(f"Cached {col} must be representable in microseconds")
+                insert_df[col] = dates.dt.tz_localize(None)
+        keys = ["source", "dataset", "namespace", "series_key", "obs_date"]
+        if is_pit:
+            keys.append("asof_utc")
+        insert_df = insert_df.drop_duplicates(keys, keep="last")
         self._conn.register("_cache_insert", insert_df)
         col_list = ", ".join(cols)
-        self._conn.execute(
-            f"INSERT INTO {table} ({col_list}) SELECT {col_list} FROM _cache_insert"
-        )
-        self._conn.unregister("_cache_insert")
+        identity = " AND ".join(f"{table}.{key} = _cache_insert.{key}" for key in keys)
+        self._conn.execute(f"DELETE FROM {table} USING _cache_insert WHERE {identity}")
+        self._conn.execute(f"INSERT INTO {table} ({col_list}) SELECT {col_list} FROM _cache_insert")
 
         # Update manifest — query aggregate stats from the full table
         # Get total row count for this dataset+source in the table
         total_rows_row = self._conn.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE dataset = ? AND source = ?",
-            [dataset, source],
+            f"SELECT COUNT(*) FROM {table} WHERE dataset = ? AND source = ? AND namespace = ?",
+            [dataset, source, self._namespace],
         ).fetchone()
         total_rows = int(total_rows_row[0]) if total_rows_row is not None else 0
 
         # Get all entity keys for this dataset+source
         all_keys = self._conn.execute(
-            f"SELECT DISTINCT series_key FROM {table} WHERE dataset = ? AND source = ? ORDER BY series_key",
-            [dataset, source],
+            f"SELECT DISTINCT series_key FROM {table} WHERE dataset = ? AND source = ? AND namespace = ? ORDER BY series_key",
+            [dataset, source, self._namespace],
         ).fetchdf()["series_key"].tolist()
 
         all_min_row = self._conn.execute(
-            f"SELECT MIN(obs_date) FROM {table} WHERE dataset = ? AND source = ?",
-            [dataset, source],
+            f"SELECT MIN(obs_date) FROM {table} WHERE dataset = ? AND source = ? AND namespace = ?",
+            [dataset, source, self._namespace],
         ).fetchone()
         all_min = all_min_row[0] if all_min_row is not None else None
         all_max_row = self._conn.execute(
-            f"SELECT MAX(obs_date) FROM {table} WHERE dataset = ? AND source = ?",
-            [dataset, source],
+            f"SELECT MAX(obs_date) FROM {table} WHERE dataset = ? AND source = ? AND namespace = ?",
+            [dataset, source, self._namespace],
         ).fetchone()
         all_max = all_max_row[0] if all_max_row is not None else None
 
@@ -140,15 +293,116 @@ class CacheLayer:
 
         # Upsert manifest
         self._conn.execute(
-            f"DELETE FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ?",
-            [dataset, source],
+            f"DELETE FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ? AND namespace = ?",
+            [dataset, source, self._namespace],
         )
         self._conn.execute(
             f"""INSERT INTO {_MANIFEST_TABLE}
-                (dataset, source, populated_at, row_count, entity_keys, min_obs_date, max_obs_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            [dataset, source, now, total_rows, entity_keys_str, all_min, all_max],
+            (dataset, source, populated_at, row_count, entity_keys, min_obs_date, max_obs_date, namespace,
+             entity_keys_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [dataset, source, now, total_rows, entity_keys_str, all_min, all_max, self._namespace,
+             json.dumps(all_keys)],
         )
+
+    def store_fetch(
+        self,
+        df: pd.DataFrame,
+        *,
+        query: Query,
+        source: str,
+        is_pit: bool,
+        series_key: str | None = None,
+        variant: str = "",
+    ) -> None:
+        """Cache a successful complete acquisition, including an empty result.
+
+        ``series_key=None`` denotes a bulk acquisition containing all entities.
+        The caller supplies coverage in canonical observation time; ``variant``
+        isolates source options or selected snapshots (for example FRED asof).
+        Frames are serialized as Parquet to retain all columns and dtypes.
+        """
+        keys = [c for c in ("series_key", "obs_date", "asof_utc") if c in df]
+        frame = df.drop_duplicates(keys, keep="last") if keys else df
+        payload = frame.to_parquet(index=False)
+        start, end = _utc_naive(query.start), _utc_naive(query.end)
+        # DuckDB's TIMESTAMP stores microseconds. Record only known coverage,
+        # and invalidate outward so a refresh cannot leave an overlapping payload.
+        coverage_start = start.ceil("us") if start is not None else None
+        coverage_end = end.floor("us") if end is not None else None
+        overlap_start = start.floor("us") if start is not None else None
+        overlap_end = end.ceil("us") if end is not None else None
+        with self._write_transaction(has_rows=not frame.empty):
+            self._store_observations(frame, dataset=query.table, source=source, is_pit=is_pit)
+            # Any overlapping older acquisition may contain superseded values.
+            # Unknown bounds are conservatively treated as overlapping here.
+            self._conn.execute(
+                f"""DELETE FROM {_FETCH_TABLE}
+                    WHERE dataset = ? AND source = ? AND namespace = ? AND is_pit = ? AND variant = ?
+                    AND (series_key IS NULL OR ? IS NULL OR series_key = ?)
+                    AND (range_start IS NULL OR ? IS NULL OR range_start <= ?)
+                    AND (range_end IS NULL OR ? IS NULL OR range_end >= ?)""",
+                [query.table, source, self._namespace, is_pit, variant, series_key, series_key,
+                 overlap_end, overlap_end, overlap_start, overlap_start],
+            )
+            self._conn.execute(
+                f"""INSERT INTO {_FETCH_TABLE}
+                    (dataset, source, series_key, is_pit, variant, range_start, range_end, populated_at, payload, namespace)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [query.table, source, series_key, is_pit, variant, coverage_start, coverage_end,
+                 datetime.now(timezone.utc), payload, self._namespace],
+            )
+
+    def lookup_fetch(
+        self,
+        *,
+        query: Query,
+        source: str,
+        is_pit: bool,
+        series_key: str | None = None,
+        variant: str = "",
+        max_staleness: timedelta | None = None,
+        policy: FetchPolicy | None = None,
+    ) -> tuple[pd.DataFrame, datetime] | None:
+        """Read one acquisition covering the whole request, or miss.
+
+        A missing bound matches only another missing bound: provider defaults
+        do not necessarily mean all history. Disjoint acquisitions are never
+        stitched or assumed to cover the gap between their observed rows.
+
+        Explicit ``reuse`` policies miss when expired; ``allow_stale`` warns
+        and returns the payload. Legacy ``max_staleness`` retains warn-only
+        behavior, except zero always forces a miss.
+        """
+        effective_policy = resolve_fetch_policy(policy, max_staleness)
+        if effective_policy.cache_mode == "refresh":
+            return None
+        start, end = _utc_naive(query.start), _utc_naive(query.end)
+        start = start.floor("us") if start is not None else None
+        end = end.ceil("us") if end is not None else None
+        row = self._conn.execute(
+            f"""SELECT payload, populated_at FROM {_FETCH_TABLE}
+                WHERE dataset = ? AND source = ? AND namespace = ? AND is_pit = ? AND variant = ?
+                AND series_key IS NOT DISTINCT FROM ?
+                AND ((range_start IS NULL AND ? IS NULL) OR range_start <= ?)
+                AND ((range_end IS NULL AND ? IS NULL) OR range_end >= ?)
+                ORDER BY populated_at DESC LIMIT 1""",
+            [query.table, source, self._namespace, is_pit, variant, series_key, start, start, end, end],
+        ).fetchone()
+        if row is None:
+            return None
+        cached_at = pd.to_datetime(row[1], utc=True).to_pydatetime()
+        if effective_policy.max_age is not None:
+            age = datetime.now(timezone.utc) - cached_at
+            if age > effective_policy.max_age:
+                if effective_policy.cache_mode == "reuse":
+                    return None
+                warnings.warn(
+                    f"Stale cache for {query.table}/{source}: age={age}, threshold={effective_policy.max_age}",
+                    StaleDataWarning,
+                    stacklevel=2,
+                )
+        return pd.read_parquet(BytesIO(row[0])), cached_at
 
     # ------------------------------------------------------------------
     # Lookup
@@ -175,8 +429,8 @@ class CacheLayer:
         """
         # Check manifest for this dataset+source
         manifest_row = self._conn.execute(
-            f"SELECT populated_at FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ?",
-            [dataset, source],
+            f"SELECT populated_at FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ? AND namespace = ?",
+            [dataset, source, self._namespace],
         ).fetchone()
 
         if manifest_row is None:
@@ -206,15 +460,16 @@ class CacheLayer:
         # Query the data
         table = _PIT_TABLE if is_pit else _MARKET_TABLE
         df = self._conn.execute(
-            f"SELECT * FROM {table} WHERE series_key = ? AND dataset = ? AND source = ?",
-            [series_key, dataset, source],
+            f"SELECT * FROM {table} WHERE series_key = ? AND dataset = ? AND source = ? AND namespace = ? "
+            f"ORDER BY obs_date{', asof_utc' if is_pit else ''}",
+            [series_key, dataset, source, self._namespace],
         ).fetchdf()
 
         if df.empty:
             return None
 
         # Drop internal columns before returning
-        drop_cols = [c for c in ("source", "dataset") if c in df.columns]
+        drop_cols = [c for c in ("source", "dataset", "namespace") if c in df.columns]
         df = df.drop(columns=drop_cols)
 
         return df, cached_at
@@ -228,9 +483,9 @@ class CacheLayer:
     ) -> Optional[CacheManifest]:
         """Return the manifest for a dataset+source, or None."""
         row = self._conn.execute(
-            f"SELECT populated_at, row_count, entity_keys, min_obs_date, max_obs_date "
-            f"FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ?",
-            [dataset, source],
+            f"SELECT populated_at, row_count, entity_keys, min_obs_date, max_obs_date, entity_keys_json "
+            f"FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ? AND namespace = ?",
+            [dataset, source, self._namespace],
         ).fetchone()
 
         if row is None:
@@ -244,8 +499,9 @@ class CacheLayer:
         if populated_at.tzinfo is None:
             populated_at = populated_at.replace(tzinfo=timezone.utc)
 
-        entity_keys_str = row[2] or ""
-        entity_keys = [k for k in entity_keys_str.split(",") if k]
+        entity_keys = json.loads(row[5]) if row[5] is not None else [
+            key for key in (row[2] or "").split(",") if key
+        ]
 
         min_obs = row[3]
         max_obs = row[4]
@@ -285,6 +541,10 @@ class CacheLayer:
         old_time = datetime.now(timezone.utc) - age
         self._conn.execute(
             f"UPDATE {_MANIFEST_TABLE} SET populated_at = ? "
-            f"WHERE dataset = ? AND source = ?",
-            [old_time, dataset, source],
+            f"WHERE dataset = ? AND source = ? AND namespace = ?",
+            [old_time, dataset, source, self._namespace],
+        )
+        self._conn.execute(
+            f"UPDATE {_FETCH_TABLE} SET populated_at = ? WHERE dataset = ? AND source = ? AND namespace = ?",
+            [old_time, dataset, source, self._namespace],
         )

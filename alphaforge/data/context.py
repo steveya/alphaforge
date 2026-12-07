@@ -10,7 +10,7 @@ from ..pit.accessor import PITAccessor
 from ..store.duckdb_parquet import DuckDBParquetStore
 from ..store.store import Store
 from ..time.calendar import TradingCalendar
-from .adapter import PolicyAwareSourceAdapter, SourceAdapterBase
+from .adapter import PolicyAwareSourceAdapter, SourceAdapterBase, _require_policy_keyword
 from .contracts import DatasetContract, FetchPolicy, UnsupportedOperationError, resolve_fetch_policy
 from .panel import PanelFrame
 from .query import Query, VintageMode
@@ -121,12 +121,17 @@ class DataContext:
 
     def fetch_panel(self, source: str, q: Query) -> PanelFrame:
         """Legacy panel-building path for DataSource-backed loaders."""
-        df = self.sources[source].fetch(q)
-
+        data_source = self.sources[source]
         try:
-            schema = self.sources[source].schemas().get(q.table)
+            schema = data_source.schemas().get(q.table)
         except Exception:
             schema = None
+
+        release_col = schema.release_time_column if schema is not None else None
+        fetch_query = q
+        if q.columns and release_col is not None and release_col not in q.columns:
+            fetch_query = replace(q, columns=[*q.columns, release_col])
+        df = data_source.fetch(fetch_query)
 
         if schema is not None:
             panel = PanelFrame.from_long(
@@ -137,16 +142,22 @@ class DataContext:
         else:
             panel = PanelFrame.from_long(df)
 
-        # Ensure asof_utc column exists by default for PIT tracking
+        # Preserve availability supplied by the source, including unknown availability.
         if "asof_utc" not in panel.df.columns:
-            if q.asof is not None:
-                panel.df["asof_utc"] = q.asof
-            else:
-                panel.df["asof_utc"] = pd.NaT
+            panel.df["asof_utc"] = pd.NaT
+        if release_col is not None and release_col != "asof_utc" and release_col in panel.df.columns:
+            release = pd.to_datetime(panel.df[release_col], utc=True, format="mixed")
+            available = pd.to_datetime(panel.df["asof_utc"], utc=True, format="mixed")
+            panel.df["asof_utc"] = available.where(release.isna() | (available >= release), release)
+            if fetch_query is not q and schema is not None and release_col not in schema.required_columns:
+                panel.df.drop(columns=[release_col], inplace=True)
 
         # If the source provides a schema and it's a daily/business series,
         # map the input date labels to session close UTC timestamps using calendar.
-        if schema is not None and schema.native_freq in ("B", "D"):
+        if (
+            schema is not None and schema.native_freq in ("B", "D")
+            and schema.event_time_column is None
+        ):
             # determine calendar: prefer q.grid like 'sessions:XNYS' else default 'XNYS'
             cal_name = "XNYS"
             if q.grid and isinstance(q.grid, str) and ":" in q.grid:
@@ -166,9 +177,13 @@ class DataContext:
 
         # first apply start/end/entities pushdowns
         panel = panel.slice(start=q.start, end=q.end, entities=q.entities)
-        # then enforce as-of filtration: drop any rows with ts_utc > q.asof
         if q.asof is not None:
             panel = panel.slice(end=q.asof)
+            available = pd.to_datetime(panel.df["asof_utc"], utc=True, format="mixed")
+            known_by_cutoff = available <= q.asof
+            if release_col is None:
+                known_by_cutoff |= available.isna()
+            panel = PanelFrame(panel.df.loc[known_by_cutoff])
         if self.universe is not None:
             panel = self.universe.restrict_panel(panel)
         return panel.ensure_sorted()
@@ -250,6 +265,7 @@ class DataContext:
         if policy is None:
             result = adapter.fetch(query, max_staleness=max_staleness)
         else:
+            _require_policy_keyword(adapter.fetch)
             result = cast(PolicyAwareSourceAdapter, adapter).fetch(
                 query, max_staleness=max_staleness, policy=policy,
             )
@@ -346,6 +362,7 @@ class DataContext:
             if policy is None:
                 batch_results = adapter.fetch_many(batch_queries, max_staleness=max_staleness)
             else:
+                _require_policy_keyword(adapter.fetch_many)
                 batch_results = cast(PolicyAwareSourceAdapter, adapter).fetch_many(
                     batch_queries, max_staleness=max_staleness, policy=policy,
                 )

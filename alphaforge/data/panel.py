@@ -12,13 +12,7 @@ ENTITY = "entity_id"
 
 
 def _coerce_dt_aware(x: pd.Series | pd.DatetimeIndex) -> pd.DatetimeIndex:
-    idx = pd.DatetimeIndex(pd.to_datetime(x))
-    # If tz-naive, localize to UTC; otherwise convert to UTC
-    if idx.tz is None:
-        idx = idx.tz_localize("UTC")
-    else:
-        idx = idx.tz_convert("UTC")
-    return idx
+    return pd.DatetimeIndex(pd.to_datetime(x, utc=True, format="mixed"))
 
 
 def _coerce_ts_to_aware(ts: pd.Timestamp) -> pd.Timestamp:

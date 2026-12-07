@@ -6,7 +6,7 @@ import pandas as pd
 
 from alphaforge.data.query import Query
 
-from .archive import discover_archive_fetches, read_first_zip_member
+from .archive import discover_archive_fetches, read_zip_members
 from .base import PublicWebSourceBase
 from .http import CachedHttpClient
 from .schema_helpers import table_schema
@@ -43,18 +43,21 @@ class B3HistoricalQuotesDataSource(PublicWebSourceBase):
             url=self._page_url, source="b3_quotes", artifact_name="landing.html"
         )
         html = payload.decode(errors="ignore")
-        years = set()
-        if q.start is not None:
-            years.add(q.start.year)
-        if q.end is not None:
-            years.add(q.end.year)
-        return discover_archive_fetches(
+        planned = discover_archive_fetches(
             html,
             base_url=self._page_url,
             suffixes=(".zip", ".txt", ".csv"),
-            years=years,
             fallback_artifact_prefix="b3_quotes",
         )
+        return [
+            entry
+            for entry in planned
+            if entry.year is None
+            or (
+                (q.start is None or entry.year >= q.start.year)
+                and (q.end is None or entry.year <= q.end.year)
+            )
+        ]
 
     @staticmethod
     def _parse_fixed_width(text: str) -> pd.DataFrame:
@@ -70,7 +73,8 @@ class B3HistoricalQuotesDataSource(PublicWebSourceBase):
                 high_px = float(line[69:82]) / 100
                 low_px = float(line[82:95]) / 100
                 close_px = float(line[108:121]) / 100
-                volume = float(line[170:188])
+                # B3's VOLTOT field carries two implied decimal places.
+                volume = float(line[170:188]) / 100
                 rows.append(
                     {
                         "date": date,
@@ -89,7 +93,6 @@ class B3HistoricalQuotesDataSource(PublicWebSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
         schema = self._schema()
-        asof_utc = self._asof_utc(q)
 
         rows = []
         for planned in self._discover_links(q):
@@ -98,19 +101,16 @@ class B3HistoricalQuotesDataSource(PublicWebSourceBase):
                 source="b3_quotes",
                 artifact_name=planned.artifact_name,
             )
-            text = ""
+            asof_utc = self._asof_utc(q)
             if planned.url.lower().split("?", 1)[0].endswith(".zip"):
-                member = read_first_zip_member(payload, suffixes=(".txt", ".csv"))
-                if member is None:
-                    continue
-                _member_name, member_payload = member
-                text = member_payload.decode("latin-1", errors="ignore")
+                members = read_zip_members(payload, suffixes=(".txt", ".csv"))
             else:
-                text = payload.decode("latin-1", errors="ignore")
-            parsed = self._parse_fixed_width(text)
-            if not parsed.empty:
-                parsed["asof_utc"] = asof_utc
-                rows.append(parsed)
+                members = [(planned.artifact_name, payload)]
+            for _member_name, member_payload in members:
+                parsed = self._parse_fixed_width(member_payload.decode("latin-1"))
+                if not parsed.empty:
+                    parsed["asof_utc"] = asof_utc
+                    rows.append(parsed)
 
         out = (
             pd.concat(rows, ignore_index=True)

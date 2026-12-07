@@ -50,6 +50,12 @@ class FirstRateFuturesConfig:
     bar_minutes: int = 5
     roll_min_consecutive_sessions: int = 2
 
+    def __post_init__(self) -> None:
+        if self.bar_minutes <= 0:
+            raise ValueError("bar_minutes must be positive")
+        if self.roll_min_consecutive_sessions <= 0:
+            raise ValueError("roll_min_consecutive_sessions must be positive")
+
     @classmethod
     def from_yaml(
         cls,
@@ -129,13 +135,13 @@ class FirstRateFuturesConfig:
             or yaml_cfg.get("source_timezone")
             or "America/New_York"
         )
-        resolved_bar_minutes = int(
-            bar_minutes or yaml_cfg.get("bar_minutes") or 5
-        )
-        resolved_roll_sessions = int(
-            roll_min_consecutive_sessions
-            or yaml_cfg.get("roll_min_consecutive_sessions")
-            or 2
+        if bar_minutes is None:
+            bar_minutes = yaml_cfg.get("bar_minutes")
+        if roll_min_consecutive_sessions is None:
+            roll_min_consecutive_sessions = yaml_cfg.get("roll_min_consecutive_sessions")
+        resolved_bar_minutes = 5 if bar_minutes is None else int(bar_minutes)
+        resolved_roll_sessions = (
+            2 if roll_min_consecutive_sessions is None else int(roll_min_consecutive_sessions)
         )
 
         missing: list[str] = []

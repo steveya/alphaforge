@@ -12,12 +12,6 @@ import pandas as pd
 import pytest
 
 from alphaforge.data.query import Query
-from alphaforge.data.sources.cftc import CFTCAdapter
-from alphaforge.data.sources.dtcc import DTCCAdapter
-from alphaforge.data.sources.fred import FREDSourceAdapter
-from alphaforge.data.sources.tiingo import TiingoAdapter
-from alphaforge.futures.adapter import FirstRateFuturesAdapter
-from alphaforge.futures.raw_bars import FirstRateBarsAdapter
 
 # ---------------------------------------------------------------------------
 # Helpers – a minimal concrete adapter for testing
@@ -191,30 +185,10 @@ class TestSourceAdapterBaseListEntities:
 
 
 @pytest.mark.parametrize("operation", ["fetch", "fetch_many"])
-@pytest.mark.parametrize(
-    "adapter_class",
-    [
-        FREDSourceAdapter,
-        TiingoAdapter,
-        CFTCAdapter,
-        DTCCAdapter,
-        FirstRateFuturesAdapter,
-        FirstRateBarsAdapter,
-    ],
-)
-def test_legacy_adapter_explicit_policy_is_unsupported(adapter_class, operation):
-    from alphaforge.data.contracts import FetchPolicy, UnsupportedOperationError
-
-    adapter = object.__new__(adapter_class)
-    query = Query(table="macro.fred", columns=["value"])
-    request = query if operation == "fetch" else [query]
-    with pytest.raises(UnsupportedOperationError, match="policy"):
-        getattr(adapter, operation)(request, policy=FetchPolicy())
-
-
-def test_descriptor_free_structural_adapter_retains_protocol_and_context_compatibility():
+def test_descriptor_free_adapter_retains_default_context_compatibility(operation):
     from alphaforge.data.adapter import SourceAdapter
     from alphaforge.data.context import DataContext
+    from alphaforge.data.contracts import FetchPolicy, UnsupportedOperationError
 
     delegate = _make_concrete_adapter()
 
@@ -227,7 +201,12 @@ def test_descriptor_free_structural_adapter_retains_protocol_and_context_compati
         list_entities = delegate.list_entities
 
     adapter = LegacyAdapter()
-    assert not hasattr(adapter, "describe")
     assert isinstance(adapter, SourceAdapter)
-    result = DataContext.from_adapters(adapter).load("test.dataset", columns=["value"])
-    assert result.data["value"].tolist() == [1.0, 2.0]
+    ctx = DataContext.from_adapters(adapter)
+    query = Query("test.dataset", ["value"])
+    request = query if operation == "fetch" else [query]
+    fetch = getattr(ctx, operation)
+    result = fetch(request)
+    assert (result if operation == "fetch" else result[0]).data["value"].tolist() == [1.0, 2.0]
+    with pytest.raises(UnsupportedOperationError, match="policy"):
+        fetch(request, policy=FetchPolicy())

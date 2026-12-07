@@ -9,7 +9,7 @@ from alphaforge.data.query import Query
 
 from .base import PublicWebSourceBase
 from .parsing import parse_csv_bytes, parse_html_tables, parse_xlsx_bytes
-from .utils import ensure_date_utc, first_existing, to_float
+from .utils import ensure_date_utc, first_existing, snake_case, to_float
 
 
 def artifact_name_from_url(url: str, fallback: str) -> str:
@@ -28,6 +28,15 @@ def candidate_tables(
 
     selected: list[pd.DataFrame] = []
     for table in tables:
+        if (
+            (any_columns or all_columns)
+            and not table.empty
+            and list(map(str, table.columns)) == [str(i) for i in range(len(table.columns))]
+        ):
+            # Both HTML parsers leave plain td header cells in a table's first row.
+            header = [snake_case(str(value)) for value in table.iloc[0]]
+            if all(name.isidentifier() for name in header) and len(set(header)) == len(header):
+                table = table.iloc[1:].set_axis(header, axis="columns")
         columns = set(table.columns)
         if any_columns and not (columns & any_columns):
             continue
@@ -47,6 +56,12 @@ def resolved_date_series(
     if column is None:
         return pd.Series(default_date, index=frame.index)
     return ensure_date_utc(frame[column])
+
+
+def available_after_release_date(dates: pd.Series, *, timezone: str) -> pd.Series:
+    """Use the end of a known local publication date when only the day was supplied."""
+    following_day = dates.dt.tz_localize(None) + pd.Timedelta(days=1)
+    return following_day.dt.tz_localize(timezone).dt.tz_convert("UTC")
 
 
 def resolved_numeric_series(
@@ -123,13 +138,14 @@ class TabularDocumentSourceBase(PublicWebSourceBase):
         url: str,
         source: str,
         artifact_name: str,
+        dtype: type[str] | None = None,
     ) -> pd.DataFrame:
         payload = self._http.get_bytes(
             url=url,
             source=source,
             artifact_name=artifact_name,
         )
-        return parse_csv_bytes(payload)
+        return parse_csv_bytes(payload, dtype=dtype)
 
     def _snapshot_date(self, q: Query) -> pd.Timestamp:
         return self._asof_utc(q).normalize()

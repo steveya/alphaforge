@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Corrected provider parsers, registry selectors, archive coverage, and timestamp normalization. Latest-only public exports now use retrieval time for availability when release evidence is unavailable.
+- Fixed late-report DTCC daily aggregation and cache isolation by cutoff, strict adapter projection and normalized row identities, and microsecond PIT persistence checks.
+- Fixed First Rate CSV validation, DST-sensitive session grids, and roll selection. Artifact publication restores prior files when replacement fails.
+- Declared the HTTP dependency used by the FRED and Tiingo adapters for clean installs.
+- Applied historical cutoffs after acquisition and before selecting market revisions. Kept unproven DTCC timestamps out of canonical PIT results and kept authentication headers on the original HTTP request.
+- Preserved injected adapter calls through instance-local caches, and resolved collisions between session labels and explicit closes during dataset alignment.
+
+- Added declared adapter query/result contracts, explicit `FetchPolicy`, configured cache namespaces, and `named_adapters` routing for multiple configurations of one provider. Legacy `max_staleness` thresholds keep their warn-only behavior; older caches migrate into the default namespace.
+- Extended `FetchResult` with result kind, release/snapshot basis, precision, requested entities, failures and acquisition provenance. Series extraction requires an entity choice for ambiguous results and prevents reusing a selected snapshot as another vintage.
+- Added explicit `ingest_fetch_result(...)` for complete release-backed revisions. Snapshots, unknown guarantees and partial results are rejected; date-only releases require an explicit next-UTC-day policy and retain their original labels in lineage.
+- Built-in adapters now reject unsupported query fields and optional operations explicitly. Provider failures raise by default, with per-entity/bulk failure metadata available through opt-in partial acquisition. Local First Rate adapters declare observation semantics and reject unsupported age thresholds.
+
+- Fixed PIT cutoff enforcement and cache coverage in FRED, CFTC and DTCC adapters; preserved Tiingo OHLCV fields and DTCC source lineage across cache hits. Cache refreshes now replace observation identities and retain complete acquisition frames.
+- Preserved derived missing-state revisions through PIT snapshots, pipelines and expression graphs, including same-vintage corrections; retained full calculation history for incremental revision-path transforms.
+- Fixed UTC vintage comparison and optional batch-release fallback; PIT series extraction now accepts aware timestamps and preserves a latest null revision.
+- Fixed exchange session dates, daily feature/target alignment, empty-feature schemas and feature-family join ordering. Feature materialization IDs now include the effective training slice, so legacy entries are recomputed.
+- Fixed soybean oil/meal identifiers, complete swaps archive ranges and CoT archive selection across publication-year boundaries. Added offline regressions and isolated fixture HTTP caches.
+
 - Fixed `mypy alphaforge` regressions across ref-period PIT query normalization, `DataContext` adapter signatures, PIT adapter wrappers, cache manifest aggregation, futures loaders, and optional-store handling so the existing type-check CI gate passes on this branch.
 - Declared explicit `pytz` runtime dependency and `types-pytz` development stub so fresh installs and docs-example CI no longer rely on pandas pulling timezone support transitively.
 - Clarified the PIT ref-query public contract: `RefSnapshotQuery` / `RefRevisionQuery` plus `snapshot_ref(...)` / `revisions_ref(...)` are the canonical surface, while `get_snapshot_ref(...)` and `get_revision_timeline_ref(...)` remain compatibility wrappers.

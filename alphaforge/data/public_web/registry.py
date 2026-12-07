@@ -27,13 +27,6 @@ from .lch_cdsclear_daily import LCHCDSClearDailySource
 from .mof_jgb import MOFJGBYieldCurveSource
 from .philadelphia_spf import PhiladelphiaSPFMeanLevelSource
 
-DEFAULT_EUREX_REFDATA_API_URL = "https://www.eurex.com/api/refdata/contracts"
-
-
-def _default_eurex_refdata_source() -> DataSource:
-    return EurexRefdataContractsSource(api_url=DEFAULT_EUREX_REFDATA_API_URL)
-
-
 DEFAULT_PUBLIC_WEB_SOURCE_FACTORIES: tuple[Callable[[], DataSource], ...] = (
     BLSDataSource,
     BEADataSource,
@@ -56,7 +49,7 @@ DEFAULT_PUBLIC_WEB_SOURCE_FACTORIES: tuple[Callable[[], DataSource], ...] = (
     EzoicAdRevenueDailySource,
     PhiladelphiaSPFMeanLevelSource,
     FRBTermStructureBenchmarkSource,
-    _default_eurex_refdata_source,
+    EurexRefdataContractsSource,
     MOFJGBYieldCurveSource,
 )
 

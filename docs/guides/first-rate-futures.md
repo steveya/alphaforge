@@ -13,6 +13,7 @@ You must provide:
 Optional:
 
 - `metadata_path`: YAML override for root metadata
+- `source_timezone` gives the timezone of timestamps in the input text files and defaults to `America/New_York`.
 - `ALPHAFORGE_FRD_FUTURES_CONFIG`: YAML config file path
 
 Environment variables:
@@ -40,6 +41,9 @@ Each file must be a headerless six-column CSV-like text file:
 ```text
 timestamp,open,high,low,close,volume
 ```
+
+The loader rejects rows with invalid timestamps or missing and nonfinite bar values.
+Normalized bar timestamps must be unique within each contract file.
 
 Filenames must follow:
 
@@ -75,6 +79,16 @@ artifact_root/
     data.parquet
 ```
 
+Ingestion writes all Parquet files before publishing and records the previous
+files in a recovery journal. If publication fails or the process stops before
+commit, the next adapter read or ingestion restores the previous files under
+the publication lock. Recovery requires writable artifact storage. Complete
+archives can be read from a read-only directory.
+
+Direct readers of the Parquet paths should wait for publication and recovery
+to finish. The adapter coordinates each catalog or dataset read. Make a copy of
+a completed archive when an application needs a fixed set of files across calls.
+
 ## Dataset definitions
 
 - `futures.contract_5m_sparse`: observed contract bars only
@@ -85,9 +99,20 @@ artifact_root/
 
 Key timestamps:
 
-- `bar_start_utc`: source timestamp interpreted in US Eastern and converted to UTC
+- `bar_start_utc`: timestamp interpreted in the configured source timezone and converted to UTC
 - `available_at_utc`: `bar_start_utc + 5 minutes`
 - `session_date`: the venue-local session close date
+
+Venue session opens and closes follow local wall-clock times across daylight-saving
+changes. Off-grid observations remain in the sparse artifact. Dense bars and
+EOD aggregates use the configured session grid and count only the observations
+on that grid. Sessions with no observations on the grid produce no EOD row.
+
+A continuous contract roll starts on a successor session after its trigger.
+A successor without such a session leaves the current contract active. Ratio
+adjustment retains the original roll gap when either leg is zero or the two
+prices have different signs. Regenerating artifacts from the original files
+applies these session-grid and roll rules to existing datasets.
 
 ## Example config
 

@@ -108,6 +108,19 @@ def test_pit_observations_table_respects_asof(tmp_path):
     assert panel.df["asof_utc"].max() <= pd.Timestamp("2025-02-11", tz="UTC")
 
 
+@pytest.mark.parametrize("table", ["pit.snapshot", "pit.observations"])
+def test_legacy_pit_tables_keep_availability_and_distinguish_empty_entities(tmp_path, table):
+    ctx, pit = _make_ctx(tmp_path)
+    pit.upsert_pit_observations(_sample_df())
+    asof = pd.Timestamp("2025-02-11", tz="UTC")
+    empty = ctx.sources["pit"].fetch(Query(table, ["value"], entities=[], asof=asof))
+    full = ctx.sources["pit"].fetch(Query(table, ["value"], asof=asof))
+    assert empty.empty
+    assert not full.empty
+    assert list(empty) == list(full) == ["date", "entity_id", "value", "asof_utc"]
+    assert full["asof_utc"].notna().all()
+
+
 def test_snapshot_lag_policy_matches_effective_asof(tmp_path):
     store = DuckDBParquetStore(root=str(tmp_path))
     pit = PITAccessor(store.conn())

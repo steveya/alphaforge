@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Mapping
@@ -12,11 +13,17 @@ from pytz.exceptions import AmbiguousTimeError
 
 from ..data.adapter import SourceAdapterBase
 from ..data.context import DataContext
-from ..data.contracts import FetchPolicy, UnsupportedOperationError
+from ..data.contracts import (
+    DatasetContract,
+    FetchPolicy,
+    UnsupportedOperationError,
+    resolve_fetch_policy,
+)
 from ..data.query import Query
-from ..data.types import FetchResult
+from ..data.types import AcquisitionMetadata, FetchResult
 from ..store.store import Store
 from ..time.calendar import TradingCalendar
+from ._text import read_bar_text
 
 _FULL_FILE_SUFFIX = "_full_5min.txt"
 
@@ -84,6 +91,10 @@ class FirstRateBarsConfig:
     source_timezone: str = "America/New_York"
     bar_minutes: int = 5
 
+    def __post_init__(self) -> None:
+        if self.bar_minutes <= 0:
+            raise ValueError("bar_minutes must be positive")
+
     @classmethod
     def from_base_dir(
         cls,
@@ -145,33 +156,47 @@ class FirstRateBarsAdapter(SourceAdapterBase):
             raise KeyError(f"Unsupported First Rate bar dataset: {dataset}")
         return sorted(self._entity_files[dataset].keys())
 
+    def describe(self, dataset: str) -> DatasetContract:
+        if dataset not in self.datasets:
+            raise KeyError(f"Unsupported First Rate bar dataset: {dataset}")
+        columns = {"source_file", "bar_start_utc", "bar_end_utc", "open", "high", "low", "close"}
+        if RAW_BAR_DATASET_SPECS[dataset].layout != "ohlc":
+            columns.add("volume")
+        return DatasetContract(
+            columns=frozenset(columns), result_kind="observations", entity_discovery="catalog",
+        )
+
     def fetch(
         self,
         query: Query,
         *,
-        max_staleness: object | None = None,
+        max_staleness: timedelta | None = None,
         policy: FetchPolicy | None = None,
     ) -> FetchResult:
-        if policy is not None:
-            raise UnsupportedOperationError(f"{self.source_name} does not support fetch policy")
-        del max_staleness
-
-        if query.table not in self._dataset_roots:
-            raise KeyError(f"Unsupported First Rate bar dataset: {query.table}")
+        contract = self.describe(query.table)
+        contract.validate_query(query)
+        resolved_policy = resolve_fetch_policy(policy, max_staleness)
+        if resolved_policy.max_age is not None:
+            raise UnsupportedOperationError("Local bar files have no acquisition age; use refresh")
+        if resolved_policy.cache_mode == "refresh":
+            self._read_entity_frame.cache_clear()
+            self._entity_files[query.table] = self._discover_entity_files(self._dataset_roots[query.table])
 
         entity_files = self._entity_files[query.table]
         entities = (
-            [str(entity) for entity in query.entities]
+            list(dict.fromkeys(str(entity) for entity in query.entities))
             if query.entities is not None
             else sorted(entity_files.keys())
         )
 
         frames: list[pd.DataFrame] = []
+        acquisitions = []
         for entity in entities:
             path = entity_files.get(entity)
             if path is None:
                 continue
             frame = self._read_entity_frame(query.table, entity, path)
+            acquisitions.append(AcquisitionMetadata(entity=entity, start=query.start, end=query.end))
             if query.start is not None:
                 frame = frame[frame["available_at_utc"] >= query.start]
             if query.end is not None:
@@ -183,7 +208,7 @@ class FirstRateBarsAdapter(SourceAdapterBase):
             df = pd.concat(frames, ignore_index=True)
             df = df.sort_values(["symbol", "available_at_utc"]).reset_index(drop=True)
         else:
-            df = pd.DataFrame(columns=["symbol", "available_at_utc"])
+            df = pd.DataFrame(columns=["symbol", "available_at_utc", *sorted(contract.columns)])
 
         df = df.rename(columns={"symbol": "series_key", "available_at_utc": "obs_date"})
         keep = ["series_key", "obs_date"]
@@ -200,6 +225,9 @@ class FirstRateBarsAdapter(SourceAdapterBase):
             dataset=query.table,
             is_pit=False,
             cached_at=None,
+            result_kind="observations",
+            requested_entities=tuple(query.entities) if query.entities is not None else None,
+            acquisitions=tuple(acquisitions),
         )
 
     def _discover_entity_files(self, source_dir: Path) -> dict[str, Path]:
@@ -212,12 +240,15 @@ class FirstRateBarsAdapter(SourceAdapterBase):
     @lru_cache(maxsize=512)
     def _read_entity_frame(self, dataset: str, entity: str, path: Path) -> pd.DataFrame:
         spec = RAW_BAR_DATASET_SPECS[dataset]
+        value_columns = ["open", "high", "low", "close"]
+        if spec.layout != "ohlc":
+            value_columns.append("volume")
 
         if spec.layout == "fx_ohlcv":
-            raw = pd.read_csv(
+            raw = read_bar_text(
                 path,
-                header=None,
-                names=["trade_date", "trade_time", "open", "high", "low", "close", "volume"],
+                time_columns=["trade_date", "trade_time"],
+                value_columns=value_columns,
             )
             raw_ts = pd.to_datetime(
                 raw["trade_date"].astype(str).str.strip()
@@ -226,33 +257,22 @@ class FirstRateBarsAdapter(SourceAdapterBase):
                 format="%Y%m%d %H:%M:%S",
                 errors="coerce",
             )
-            value_columns = ["open", "high", "low", "close", "volume"]
-        elif spec.layout == "ohlcv":
-            raw = pd.read_csv(
-                path,
-                header=None,
-                names=["timestamp", "open", "high", "low", "close", "volume"],
-            )
-            raw_ts = pd.to_datetime(raw["timestamp"], errors="coerce")
-            value_columns = ["open", "high", "low", "close", "volume"]
-        elif spec.layout == "ohlc":
-            raw = pd.read_csv(
-                path,
-                header=None,
-                names=["timestamp", "open", "high", "low", "close"],
-            )
-            raw_ts = pd.to_datetime(raw["timestamp"], errors="coerce")
-            value_columns = ["open", "high", "low", "close"]
         else:
-            raise ValueError(f"Unsupported First Rate bar layout: {spec.layout}")
+            raw = read_bar_text(path, time_columns=["timestamp"], value_columns=value_columns)
+            raw_ts = pd.to_datetime(raw["timestamp"], errors="coerce")
 
         if raw.empty:
-            return pd.DataFrame(columns=["symbol", "available_at_utc"])
+            return pd.DataFrame({
+                "symbol": pd.Series(dtype="str"),
+                "available_at_utc": pd.DatetimeIndex([], tz="UTC"),
+            })
         if raw_ts.isna().any():
             raise ValueError(f"Found unparsable timestamps in {path}")
 
         bar_start_local = _localize_bar_starts(raw_ts, timezone=self.config.source_timezone)
         bar_start_utc = bar_start_local.dt.tz_convert("UTC")
+        if bar_start_utc.duplicated().any():
+            raise ValueError(f"Duplicate timestamps found in {path}")
         frame = pd.DataFrame(
             {
                 "symbol": entity,
@@ -264,7 +284,7 @@ class FirstRateBarsAdapter(SourceAdapterBase):
         frame["available_at_utc"] = frame["bar_end_utc"]
 
         for column in value_columns:
-            frame[column] = pd.to_numeric(raw[column], errors="raise")
+            frame[column] = raw[column]
 
         return frame.sort_values("available_at_utc").reset_index(drop=True)
 

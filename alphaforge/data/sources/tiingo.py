@@ -1,12 +1,11 @@
 """TiingoAdapter — SourceAdapter for Tiingo EOD market data.
 
-Non-PIT adapter (market prices don't get revised). Fetches from the Tiingo
-REST API and caches results in DuckDB via CacheLayer.
+This adapter does not provide historical availability or revision vintages.
+It fetches from the Tiingo REST API and caches results via CacheLayer.
 """
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -15,14 +14,19 @@ import pandas as pd
 import requests
 
 from ..adapter import SourceAdapterBase
-from ..cache_layer import CacheLayer
-from ..contracts import FetchPolicy, UnsupportedOperationError
+from ..cache_layer import CacheLayer, filter_observations
+from ..contracts import (
+    DataFetchError,
+    DatasetContract,
+    FetchPolicy,
+    UnsupportedOperationError,
+    resolve_fetch_policy,
+)
 from ..query import Query
-from ..types import FetchResult
-
-logger = logging.getLogger(__name__)
+from ..types import AcquisitionMetadata, FetchFailure, FetchResult
 
 _BASE_URL = "https://api.tiingo.com/tiingo/daily"
+_COLUMNS = ["series_key", "obs_date", "open", "high", "low", "close", "volume"]
 
 # Tiingo adjusted → canonical column mapping
 _ADJ_MAP = {
@@ -55,12 +59,23 @@ class TiingoAdapter(SourceAdapterBase):
         api_key: str,
         cache_conn: Optional[duckdb.DuckDBPyConnection] = None,
         use_adjusted: bool = True,
+        *,
+        cache_namespace: str | None = None,
     ) -> None:
         self._api_key = api_key
         self._use_adjusted = use_adjusted
         self._cache: CacheLayer | None = None
+        self.cache_namespace = (cache_namespace if cache_namespace is not None
+                                else f"tiingo:daily:adjusted:{use_adjusted}")
         if cache_conn is not None:
-            self._cache = CacheLayer(cache_conn)
+            self._cache = CacheLayer(cache_conn, namespace=self.cache_namespace)
+
+    def describe(self, dataset: str) -> DatasetContract:
+        if dataset not in self.datasets:
+            raise KeyError(f"TiingoAdapter does not serve dataset '{dataset}'.")
+        return DatasetContract(
+            columns=frozenset(_COLUMNS), result_kind="observations", requires_entities=True,
+        )
 
     def fetch(
         self,
@@ -70,65 +85,72 @@ class TiingoAdapter(SourceAdapterBase):
         policy: FetchPolicy | None = None,
     ) -> FetchResult:
         """Fetch OHLCV for requested tickers. Cache-aware."""
-        if policy is not None:
-            raise UnsupportedOperationError(f"{self.source_name} does not support fetch policy")
+        self.describe(query.table).validate_query(query)
+        resolved = resolve_fetch_policy(policy, max_staleness)
         entities = list(query.entities or [])
-        if not entities:
-            return FetchResult(
-                data=pd.DataFrame(),
-                source=self.source_name,
-                dataset=query.table,
-                is_pit=False,
-                cached_at=None,
-            )
 
         frames = []
-        any_cached_at = None
+        acquisitions = []
+        failures = []
 
-        for ticker in entities:
+        for ticker in dict.fromkeys(entities):
             # Try cache first
-            cached = self._cache_lookup(ticker, query, max_staleness)
+            cached = self._cache_lookup(ticker, query, resolved)
             if cached is not None:
                 df, cached_at = cached
                 frames.append(df)
-                any_cached_at = cached_at
+                acquisitions.append(AcquisitionMetadata(
+                    entity=ticker, start=query.start, end=query.end, cached_at=cached_at,
+                    cache_variant=f"adjusted:{self._use_adjusted}",
+                    cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
+                ))
                 continue
 
             # Fetch from API
-            df = self._fetch_ticker(ticker, query.start, query.end)
-            if not df.empty:
-                # Persist to cache
-                self._cache_store(ticker, df, query)
+            try:
+                df = self._fetch_ticker(ticker, query.start, query.end)
+            except DataFetchError as exc:
+                if not resolved.allow_partial:
+                    raise
+                failures.append(FetchFailure(
+                    ticker, "Provider acquisition failed", type(exc.__cause__ or exc).__name__,
+                ))
+                continue
+            self._cache_store(ticker, df, query)
             frames.append(df)
+            acquisitions.append(AcquisitionMetadata(
+                entity=ticker, start=query.start, end=query.end,
+                cache_variant=f"adjusted:{self._use_adjusted}",
+                cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
+            ))
 
         if not frames:
-            combined = pd.DataFrame()
+            combined = pd.DataFrame(columns=_COLUMNS)
         else:
             combined = pd.concat(frames, ignore_index=True)
+        combined = filter_observations(combined, query)
 
         # Filter to requested columns
         keep_cols = ["series_key", "obs_date"]
-        for col in (query.columns or []):
-            if col in combined.columns:
+        for col in (query.columns or _COLUMNS):
+            if col not in keep_cols:
                 keep_cols.append(col)
-        if combined.empty:
-            combined = pd.DataFrame(columns=keep_cols)
-        else:
-            combined = combined[
-                [c for c in keep_cols if c in combined.columns]
-            ]
+        combined = combined[keep_cols]
 
         return FetchResult(
             data=combined,
             source=self.source_name,
             dataset=query.table,
             is_pit=False,
-            cached_at=any_cached_at,
+            cached_at=None, result_kind="observations",
+            requested_entities=tuple(entities), failures=tuple(failures),
+            acquisitions=tuple(acquisitions),
         )
 
     def list_entities(self, dataset: str) -> list[str]:
-        """Tiingo has no fixed entity list."""
-        return []
+        """Ticker discovery is not implemented by this adapter."""
+        self.describe(dataset)
+        raise UnsupportedOperationError("tiingo does not support entity discovery")
 
     # ------------------------------------------------------------------
     # Internal: API fetch
@@ -152,31 +174,38 @@ class TiingoAdapter(SourceAdapterBase):
             params["endDate"] = end.strftime("%Y-%m-%d")
 
         url = f"{_BASE_URL}/{ticker}/prices"
-        resp = requests.get(url, params=params, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
+        try:
+            resp = requests.get(url, params=params, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise DataFetchError(self.source_name, ticker, "Provider acquisition failed") from exc
 
+        if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+            raise DataFetchError(self.source_name, ticker, "Expected a list of price records")
         if not data:
-            return pd.DataFrame()
+            return pd.DataFrame(columns=_COLUMNS)
 
         df = pd.DataFrame(data)
+        price_columns = list(_ADJ_MAP) if self._use_adjusted else list(_ADJ_MAP.values())
+        missing = {"date", *price_columns} - set(df.columns)
+        if missing:
+            raise DataFetchError(self.source_name, ticker, f"Missing price fields: {sorted(missing)}")
+        try:
+            dates = pd.to_datetime(df["date"], utc=True, format="mixed")
+            prices = df[price_columns].apply(pd.to_numeric)
+        except (TypeError, ValueError) as exc:
+            raise DataFetchError(self.source_name, ticker, "Invalid price records") from exc
+        if dates.isna().any() or prices.isna().any().any() or prices.isin([float("inf"), -float("inf")]).any().any():
+            raise DataFetchError(self.source_name, ticker, "Invalid or missing bar date or price values")
 
-        # Normalize dates
-        df["obs_date"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
-        df["obs_date"] = pd.to_datetime(df["obs_date"]).dt.normalize()
-
-        # Map to canonical columns
-        if self._use_adjusted:
-            # Drop unadjusted columns first, then rename adjusted
-            unadj = [v for v in _ADJ_MAP.values() if v in df.columns]
-            df = df.drop(columns=unadj, errors="ignore")
-            renames = {k: v for k, v in _ADJ_MAP.items() if k in df.columns}
-            df = df.rename(columns=renames)
-
+        df = prices.rename(columns=_ADJ_MAP) if self._use_adjusted else prices
+        df["obs_date"] = dates.dt.tz_localize(None).dt.normalize()
         df["series_key"] = ticker
-        canonical = ["series_key", "obs_date", "open", "high", "low", "close", "volume"]
-        available = [c for c in canonical if c in df.columns]
-        return df[available].copy()
+        df = df[_COLUMNS].drop_duplicates()
+        if df["obs_date"].duplicated().any():
+            raise DataFetchError(self.source_name, ticker, "Conflicting prices for the same observation date")
+        return df
 
     # ------------------------------------------------------------------
     # Internal: Cache
@@ -186,42 +215,29 @@ class TiingoAdapter(SourceAdapterBase):
         self,
         ticker: str,
         query: Query,
-        max_staleness: Optional[timedelta],
+        policy: FetchPolicy,
     ) -> Optional[tuple[pd.DataFrame, datetime]]:
         if self._cache is None:
             return None
-        result = self._cache.lookup(
+        return self._cache.lookup_fetch(
+            query=query,
             series_key=ticker,
-            dataset="market.ohlcv",
             source=self.source_name,
             is_pit=False,
-            max_staleness=max_staleness,
+            variant=f"adjusted:{self._use_adjusted}",
+            policy=policy,
         )
-        if result is None:
-            return None
-        df, cached_at = result
-        # Normalize obs_date to tz-naive for comparison (query timestamps are UTC)
-        obs = pd.to_datetime(df["obs_date"]).dt.tz_localize(None)
-        if query.start is not None:
-            start_naive = query.start.tz_localize(None) if query.start.tzinfo else query.start
-            df = df[obs >= start_naive]
-            obs = obs[obs >= start_naive]
-        if query.end is not None:
-            end_naive = query.end.tz_localize(None) if query.end.tzinfo else query.end
-            df = df[obs <= end_naive]
-        return df, cached_at
 
     def _cache_store(
         self, ticker: str, df: pd.DataFrame, query: Query
     ) -> None:
         if self._cache is None:
             return
-        # For market data, store "close" as "value" for the cache schema
-        store_df = df[["series_key", "obs_date"]].copy()
-        store_df["value"] = df["close"].values if "close" in df.columns else 0.0
-        self._cache.store(
-            store_df,
-            dataset="market.ohlcv",
+        self._cache.store_fetch(
+            df,
+            query=query,
             source=self.source_name,
             is_pit=False,
+            series_key=ticker,
+            variant=f"adjusted:{self._use_adjusted}",
         )

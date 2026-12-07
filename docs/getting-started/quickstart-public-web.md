@@ -61,9 +61,9 @@ contract rather than adapter `series_key` values. For
 `futures.{contract_code}.{trader_category}.cftc`, for example
 `futures.wheat_srw.m_money.cftc`.
 
-If you instantiate a source directly instead of using
-`default_public_web_sources()`, keep constructor-specific requirements explicit.
-For example, `EurexRefdataContractsSource` requires an `api_url`.
+To load Eurex contract reference data, set `EUREX_REFDATA_API_URL` to a
+normalized JSON export before constructing the default registry, or pass the
+export URL as `api_url` to `EurexRefdataContractsSource`.
 
 If you are building a broader application-level loading layer, prefer wrapping
 that usage behind `SourceAdapter` plus `DataContext.fetch(...)` rather than

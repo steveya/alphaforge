@@ -23,7 +23,8 @@ def select_vintage_for_asof(
     norm_vintages = [_normalize_date(v) for v in vintages]
     norm_asof = _normalize_date(asof_date)
 
-    sorted_vintages = sorted(zip(norm_vintages, vintages))
+    # Compare normalized instants only; original inputs can have different types.
+    sorted_vintages = sorted(zip(norm_vintages, vintages), key=lambda item: item[0])
 
     selected_original = None
     for norm_v, orig_v in sorted_vintages:
@@ -44,9 +45,6 @@ def validate_no_lookahead(
 
 
 def _normalize_date(d: date | datetime | pd.Timestamp) -> pd.Timestamp:
-    """Normalize date to pd.Timestamp for comparison."""
-    if isinstance(d, pd.Timestamp):
-        if d.tzinfo is not None:
-            return d.tz_localize(None)
-        return d
-    return pd.Timestamp(d)
+    """Compare UTC instants, interpreting dates and naive datetimes as UTC."""
+    ts = pd.Timestamp(d)
+    return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")

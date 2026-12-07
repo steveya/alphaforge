@@ -86,7 +86,9 @@ class FRBTermStructureBenchmarkSource(PublicWebSourceBase):
             var_name="mnemonic",
             value_name="value",
         )
-        long["date"] = pd.to_datetime(long["date"], errors="coerce", dayfirst=True)
+        long["date"] = pd.to_datetime(
+            long["date"], format="mixed", errors="coerce", dayfirst=True, utc=True
+        )
         long["value"] = pd.to_numeric(long["value"], errors="coerce")
         long = long.dropna(subset=["date", "value"]).copy()
 
@@ -105,7 +107,7 @@ class FRBTermStructureBenchmarkSource(PublicWebSourceBase):
             )
             for category, maturity in zip(long["category"], long["maturity_years"])
         ]
-        long["asof_utc"] = long["date"]
+        long["asof_utc"] = self._now_utc()
         return long.sort_values(["date", "mnemonic"]).reset_index(drop=True)
 
     def fetch(self, q: Query) -> pd.DataFrame:
@@ -115,6 +117,7 @@ class FRBTermStructureBenchmarkSource(PublicWebSourceBase):
         return self._finalize(long, q=q, schema=self._schema(), sort_by=["date", "mnemonic"])
 
     def fetch_wide(self, q: Query, *, category: str | None = None) -> pd.DataFrame:
+        """Return one category as a date-by-maturity frame."""
         df = self.fetch(
             Query(
                 table=q.table,
@@ -127,6 +130,8 @@ class FRBTermStructureBenchmarkSource(PublicWebSourceBase):
         )
         if category is not None:
             df = df[df["category"] == category]
+        elif df["category"].nunique() > 1:
+            raise ValueError("Select a category when more than one category is present")
         wide = df.pivot_table(
             index="date",
             columns="maturity_years",

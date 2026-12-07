@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from urllib.request import Request, urlopen
 
 import pandas as pd
@@ -28,7 +29,10 @@ class BLSDataSource(PublicWebSourceBase):
         super().__init__()
         self._api_key = api_key or os.getenv("BLS_API_KEY")
         self._api_url = api_url
-        self._chunk_size = chunk_size
+        if chunk_size < 1:
+            raise ValueError("BLS chunk_size must be positive")
+        self._chunk_size = min(chunk_size, 50 if self._api_key else 25)
+        self._years_per_request = 20 if self._api_key else 10
         self._response_provider = response_provider
 
     def schemas(self):
@@ -63,13 +67,14 @@ class BLSDataSource(PublicWebSourceBase):
             return json.loads(resp.read().decode("utf-8"))
 
     @staticmethod
-    def _month_end(year: int, period: str) -> pd.Timestamp | None:
-        if not period.startswith("M"):
+    def _month_end(year: str, period: str) -> pd.Timestamp | None:
+        if not (len(period) == 3 and period[0] == "M" and period[1:].isdigit()):
             return None
         month = int(period[1:])
-        return pd.Timestamp(
-            year=year, month=month, day=1, tz="UTC"
-        ) + pd.offsets.MonthEnd(0)
+        if not 1 <= month <= 12:  # M13 is the annual average.
+            return None
+        start = pd.to_datetime(f"{year}-{month:02d}", format="%Y-%m", errors="coerce", utc=True)
+        return start + pd.offsets.MonthEnd(0) if pd.notna(start) else None
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
@@ -78,35 +83,38 @@ class BLSDataSource(PublicWebSourceBase):
             q,
             error_message="BLSDataSource requires q.entities with BLS series ids",
         )
-        asof_utc = self._asof_utc(q)
+        series_ids = list(dict.fromkeys(entity.strip().upper() for entity in entities))
 
-        start_year = (
-            q.start.year
-            if q.start is not None
-            else pd.Timestamp.now(tz="UTC").year - 10
-        )
-        end_year = q.end.year if q.end is not None else pd.Timestamp.now(tz="UTC").year
+        end_year = q.end.year if q.end is not None else self._now_utc().year
+        start_year = q.start.year if q.start is not None else end_year - 9
 
         rows: list[dict] = []
-        for idx in range(0, len(entities), self._chunk_size):
-            chunk = entities[idx : idx + self._chunk_size]
-            payload = self._call(chunk, start_year, end_year)
-            for series in payload.get("Results", {}).get("series", []):
-                sid = str(series.get("seriesID", ""))
-                for point in series.get("data", []):
-                    date = self._month_end(
-                        int(point.get("year")), str(point.get("period"))
-                    )
-                    if date is None:
+        for first_year in range(start_year, end_year + 1, self._years_per_request):
+            last_year = min(first_year + self._years_per_request - 1, end_year)
+            for idx in range(0, len(series_ids), self._chunk_size):
+                chunk = series_ids[idx : idx + self._chunk_size]
+                payload = self._call(chunk, first_year, last_year)
+                asof_utc = self._asof_utc(q)
+                status = payload.get("status", "REQUEST_SUCCEEDED")
+                if status != "REQUEST_SUCCEEDED":
+                    raise RuntimeError(f"BLS API request failed: {status}")
+                for series in payload.get("Results", {}).get("series", []):
+                    sid = str(series.get("seriesID", "")).strip().upper()
+                    if sid not in chunk:
                         continue
-                    rows.append(
-                        {
-                            "date": date,
-                            "entity_id": make_entity_id(sid),
-                            "value": pd.to_numeric(point.get("value"), errors="coerce"),
-                            "asof_utc": asof_utc,
-                        }
-                    )
+                    for point in series.get("data", []):
+                        date = self._month_end(str(point.get("year")), str(point.get("period")))
+                        if date is not None:
+                            rows.append(
+                                {
+                                    "date": date,
+                                    "entity_id": make_entity_id(sid),
+                                    "value": pd.to_numeric(point.get("value"), errors="coerce"),
+                                    "asof_utc": asof_utc,
+                                }
+                            )
 
         out = self._frame_from_records(rows, schema=schema)
-        return self._finalize(out, q=q, schema=schema)
+        return self._finalize(
+            out, q=replace(q, entities=[make_entity_id(sid) for sid in series_ids]), schema=schema
+        )

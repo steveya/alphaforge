@@ -3,16 +3,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from alphaforge.data.public_web.ezoic_adrevenue_daily import EzoicAdRevenueDailySource
 from alphaforge.data.query import Query
 
+from ._fake_http import FakeHttpClient
 
-def test_ezoic_adrevenue_daily_json_parser_and_entity_filter() -> None:
+
+def test_ezoic_adrevenue_daily_json_parser_and_entity_filter(tmp_path) -> None:
     fixture = (
         Path(__file__).resolve().parents[1] / "fixtures/public_web/ezoic/sample.json"
     )
-    source = EzoicAdRevenueDailySource(data_url=fixture.as_uri())
+    source = EzoicAdRevenueDailySource(data_url=fixture.as_uri(), cache_dir=tmp_path)
 
     all_rows = source.fetch(
         Query(
@@ -35,3 +38,36 @@ def test_ezoic_adrevenue_daily_json_parser_and_entity_filter() -> None:
         )
     )
     assert filtered["entity_id"].nunique() == 1
+
+
+def test_ezoic_reads_embedded_json_and_coalesces_record_aliases() -> None:
+    html = (
+        b'<script>window.__INITIAL_DATA__ = {"note":"ends in };", "series":['
+        b'{"date":"2026-01-02","value":101},{"day":"2026-01-03","index":102}]} ;</script>'
+    )
+    source = EzoicAdRevenueDailySource(
+        page_url="https://example.com/index.html",
+        http_client=FakeHttpClient({"index.html": html}),
+    )
+
+    result = source.fetch(Query(table=source.TABLE, columns=[]))
+
+    assert result["date"].tolist() == list(pd.to_datetime(["2026-01-02", "2026-01-03"], utc=True))
+    assert result["value"].tolist() == [101, 102]
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_ezoic_region_identity_allows_only_exact_duplicates(conflicting: bool) -> None:
+    duplicate = b'{"date":"2026-01-02","value":101,"region":"global","category":"all"}'
+    other = duplicate.replace(b'"all"', b'"retail"') if conflicting else duplicate
+    source = EzoicAdRevenueDailySource(
+        data_url="https://example.com/data.json",
+        http_client=FakeHttpClient({"data.json": b"[" + duplicate + b"," + other + b"]"}),
+    )
+    query = Query(table=source.TABLE, columns=[])
+
+    if conflicting:
+        with pytest.raises(ValueError, match="conflicting records"):
+            source.fetch(query)
+    else:
+        assert source.fetch(query)["value"].tolist() == [101]

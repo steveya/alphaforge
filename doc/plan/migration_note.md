@@ -52,6 +52,80 @@ Each entry should include:
 - temporary compatibility path, if any
 - follow-up notes
 
+## Review remediation
+
+### 2026-09-16 — adapter acquisition contracts (local, pending landing)
+
+- The [adapter acquisition review record](draft__adapter-pit-contracts.md)
+  documents the implementation checklist and validation.
+- `DatasetContract` and `DataContext.describe(...)` make supported columns,
+  query semantics, temporal guarantees and optional operations inspectable.
+  Described adapters reject unsupported query options before acquisition;
+  context routing validates declared results as well.
+- `FetchPolicy` separates cache behavior from `Query`. Use `reuse` with
+  `max_age` for a freshness requirement, `refresh` to bypass reuse, or
+  `allow_stale` to warn and return old data. Existing positive `max_staleness`
+  remains warn-only and zero forces refresh. Do not pass both interfaces.
+- Configured cache namespaces isolate acquisitions, observation summaries,
+  manifests and invalidation. Legacy databases upgrade into namespace
+  `"default"` without relabeling providers. Configured built-in namespaces
+  refetch old rows because the old configuration cannot be inferred. Injected
+  CFTC and DTCC sources use an instance-local cache without an explicit
+  `cache_namespace`. Supply a stable namespace to reuse it across instances.
+- Register several configurations of one provider through `named_adapters`;
+  choose the alias through `source=` or `default_sources`. Results retain the
+  provider name in `source` and the registration alias in `adapter_name`.
+- `FetchResult` now declares observations, snapshots or revisions, availability
+  basis and precision, requested entities, failures and per-acquisition cache
+  provenance. `complete` means no acquisition failed, not that every historical
+  revision exists. Acquisition bounds describe contributing requested slices.
+- Durable PIT writes from acquired results are explicit:
+  `ingest_fetch_result(...)` accepts complete release-backed revisions with
+  declared precision. It rejects snapshots, unknown guarantees and partial
+  results before writes. Date-only release labels require
+  `date_availability="next_day"`; original dates and acquisition lineage remain
+  in metadata. Existing strict raw PIT ingestion remains available.
+- Migration actions: replace reliance on ignored query fields with supported
+  queries; select `entity=` / `value_column=` when extracting multi-series or
+  market results; inspect failures when explicitly allowing partial data; use
+  declared capabilities before optional warming/discovery. A selected snapshot
+  can serve only its own cutoff, not a different vintage.
+- Compatibility: the first five `FetchResult` positional arguments and default
+  fetch calls to older custom adapters remain accepted. Adapters without
+  descriptors cannot answer `ctx.describe` or establish durable-ingestion
+  guarantees. They must add `policy` support before receiving explicit policy
+  calls. Unsupported default prefetch now raises rather than returning a fake
+  successful manifest.
+- Downstream consumers: nowcast-data should distinguish FRED snapshots from
+  release histories; positioning should choose the explicit conservative date
+  policy for CoT ingestion; market/futures recipes should use observation
+  semantics and provider configuration namespaces.
+
+### 2026-09-11 — review remediation (local, pending landing)
+
+- The [September review record](draft__pit-review-remediation.md) describes
+  the defects and regression coverage.
+- PIT derived series now record invalidating null revisions and revision-path
+  calculations retain pre-window history. Existing materialized histories are
+  not automatically repaired: rerun their transform, pipeline or graph over the
+  affected vintage range, including the first invalidating release.
+- Adapter caches retain complete frames and explicit acquisition coverage.
+  Legacy cache rows without coverage do not qualify for canonical adapter hits;
+  normal loads refetch them. Snapshot and adjusted-price variants remain isolated.
+- Feature realization IDs include the effective training slice, including the
+  default output slice. Old feature cache entries are recomputed. Consumers that
+  construct IDs directly can call `realization.id(fit_slice=...)` to identify an
+  explicit fitted materialization.
+- Rebuild affected datasets to obtain corrected target alignment, feature-family
+  joins, missing-feature columns and local calendar session dates. Reingest
+  soybean oil/meal histories previously stored under soybean identifiers; the
+  mapping fix cannot disentangle old persisted rows automatically.
+- Downstream consumers: nowcast-data (PIT history/cutoffs), positioning (CFTC/DTCC
+  identity and lineage), and volatility research recipes (feature and target
+  alignment, fitted preprocessing).
+- No new compatibility shim or removal was introduced. Existing source, PIT
+  strict-ingestion and experimental opt-in boundaries remain in place.
+
 ## Current Migration Fronts
 
 These are the main areas where downstream code is expected to change as the
