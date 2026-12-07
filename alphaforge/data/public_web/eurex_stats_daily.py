@@ -63,7 +63,7 @@ class EurexStatsDailySource(TabularDocumentSourceBase):
             artifact_name=Path(self._stats_url.split("?")[0]).name or "market_stats.html",
         )
         rows: list[pd.DataFrame] = []
-        for table in candidate_tables(tables, any_of=("volume", "open_interest")):
+        for table in candidate_tables(tables, any_of=("volume", "open_interest", "openinterest")):
             out = pd.DataFrame(index=table.index)
             out["date"] = resolved_date_series(
                 table,

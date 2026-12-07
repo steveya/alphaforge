@@ -1,6 +1,8 @@
 import pandas as pd
+import pytest
 
 from alphaforge.pit.accessor import PITAccessor
+from alphaforge.pit.exceptions import PITContractError
 from alphaforge.pit.ref_entity import make_ref_entity_id, parse_ref_entity_id
 from alphaforge.store.duckdb_parquet import DuckDBParquetStore
 from alphaforge.time.ref_period import RefPeriod
@@ -79,6 +81,26 @@ def test_snapshot_start_end_filtering(tmp_path):
     )
     assert list(snap.index) == [pd.Timestamp("2025-03-31", tz="UTC")]
     assert snap.iloc[0] == 2.1
+
+
+def test_snapshot_and_revision_bounds_do_not_round_down_lower_bounds(tmp_path):
+    pit = _make_accessor(tmp_path)
+    pit.upsert_pit_observations(_sample_df())
+    obs = pd.Timestamp("2024-12-31", tz="UTC")
+    asof = pd.Timestamp("2025-03-01", tz="UTC")
+    later = obs + pd.Timedelta(nanoseconds=100)
+    assert pit.get_snapshot("GDP", asof, start=later).empty
+    assert pit.get_snapshot_multi(["GDP"], asof, start=later).empty
+    assert pit.get_revision_path("GDP", later).empty
+
+
+def test_revision_batch_rejects_invalid_cutoff_instead_of_returning_all_history(tmp_path):
+    pit = _make_accessor(tmp_path)
+    pit.upsert_pit_observations(_sample_df())
+    requests = pd.DataFrame({"request_id": ["A"], "series_key": ["GDP"],
+                             "obs_date": ["2024-12-31"], "end_asof": ["NaT"]})
+    with pytest.raises(PITContractError, match="end_asof"):
+        pit.get_revision_path_multi(requests)
 
 
 def test_revision_timeline_ordering(tmp_path):

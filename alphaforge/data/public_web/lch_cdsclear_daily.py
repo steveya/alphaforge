@@ -15,7 +15,7 @@ from .tabular import (
     resolved_numeric_series,
     resolved_text_series,
 )
-from .utils import make_entity_id
+from .utils import first_existing, make_entity_id
 
 
 class LCHCDSClearDailySource(TabularDocumentSourceBase):
@@ -57,10 +57,9 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
         )
 
         rows: list[pd.DataFrame] = []
-        for table in candidate_tables(
-            tables,
-            any_of=("value", "volume", "notional", "trades"),
-        ):
+        value_columns = ("value", "volume", "notional", "trades")
+        for table in candidate_tables(tables, any_of=value_columns):
+            value_column = first_existing(table, *value_columns) or "value"
             out = pd.DataFrame(index=table.index)
             out["date"] = resolved_date_series(
                 table,
@@ -70,7 +69,7 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
             out["metric"] = resolved_text_series(
                 table,
                 ["metric"],
-                default="volume",
+                default=value_column if value_column != "value" else "volume",
                 case="lower",
                 space_replacement="_",
             )
@@ -81,10 +80,7 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
                 case="lower",
                 space_replacement="_",
             )
-            out["value"] = resolved_numeric_series(
-                table,
-                ["value", "volume", "notional", "trades"],
-            )
+            out["value"] = resolved_numeric_series(table, value_columns)
 
             out["entity_id"] = [
                 make_entity_id("credit", "cds", seg, metric, "lch")

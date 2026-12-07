@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 
@@ -54,9 +54,10 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
         hrefs = re.findall(r'href=["\']([^"\']+)["\']', html, flags=re.IGNORECASE)
         out = []
         for href in hrefs:
-            lower = href.lower()
-            if lower.endswith((".xlsx", ".xls")):
-                label = "WITH_TAX" if "tax" in lower else "NO_TAX"
+            path = Path(urlparse(href).path.lower())
+            if path.suffix in {".xlsx", ".xls"}:
+                excludes_tax = re.search(r"(?:without|no|excluding)[_-]*tax", path.stem)
+                label = "WITH_TAX" if "tax" in path.stem and not excludes_tax else "NO_TAX"
                 out.append((urljoin(self._bulletin_url, href), label))
         return out
 

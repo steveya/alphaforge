@@ -66,29 +66,50 @@ class EurostatDataSource(RegistryApiSourceBase):
         payload = self._http.get_bytes(
             url=url, source="eurostat", artifact_name=f"{dataset}.json"
         )
-        text = payload.decode("utf-8", errors="ignore")
+        text = payload.decode("utf-8-sig")
         try:
             parsed = json.loads(text)
-            values = parsed.get("value", {})
-            if isinstance(values, dict):
-                rows = []
-                # fallback extraction from JSON-stat-like sparse map using time labels when available
-                time_labels = (
-                    parsed.get("dimension", {})
-                    .get("time", {})
-                    .get("category", {})
-                    .get("label", {})
-                )
-                for key, value in values.items():
-                    period = time_labels.get(str(key), str(key))
-                    rows.append({"period": period, "value": value})
-                return pd.DataFrame(rows)
-        except Exception:
-            pass
-        # fallback CSV parse
-        frame = pd.read_csv(io.StringIO(text))
-        frame.columns = [str(c).lower() for c in frame.columns]
-        return frame
+        except json.JSONDecodeError:
+            if not text.strip():
+                return pd.DataFrame()
+            frame = pd.read_csv(io.StringIO(text))
+            frame.columns = [str(c).lower() for c in frame.columns]
+            return frame
+
+        return self._json_stat_frame(parsed)
+
+    @staticmethod
+    def _json_stat_frame(payload: dict) -> pd.DataFrame:
+        if payload.get("error"):
+            raise ValueError("Eurostat returned an API error")
+        values = payload.get("value", {})
+        observations = values.items() if isinstance(values, dict) else enumerate(values)
+        category = payload.get("dimension", {}).get("time", {}).get("category", {})
+        time_index = category.get("index")
+        if time_index is None:
+            # Keep accepting the legacy representation with period labels keyed by row.
+            labels = category.get("label", {})
+            return pd.DataFrame(
+                [(labels.get(str(key), str(key)), value) for key, value in observations],
+                columns=["period", "value"],
+            )
+        if not values:
+            return pd.DataFrame(columns=["period", "value"])
+
+        dimensions = payload["id"]
+        sizes = payload["size"]
+        if any(size != 1 for name, size in zip(dimensions, sizes, strict=True) if name != "time"):
+            raise ValueError("Eurostat registry filters must select one series")
+        # Every non-time dimension is a singleton, so the cube index is the time index.
+        periods = (
+            {position: period for period, position in time_index.items()}
+            if isinstance(time_index, dict)
+            else dict(enumerate(time_index))
+        )
+        return pd.DataFrame(
+            [(periods[int(key)], value) for key, value in observations if value is not None],
+            columns=["period", "value"],
+        )
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)

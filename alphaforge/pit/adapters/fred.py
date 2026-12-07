@@ -1,13 +1,11 @@
-"""FRED/ALFRED adapter for US macroeconomic data.
-
-Requires ``requests`` (install via ``pip install alphaforge[fred]``).
-"""
+"""FRED/ALFRED adapter for US macroeconomic data."""
 
 from __future__ import annotations
 
+import math
 import os
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 import requests
@@ -59,7 +57,7 @@ class FREDALFREDAdapter(PITAdapter):
         if cache_key in self._vintage_cache:
             cached_data, cached_time = self._vintage_cache[cache_key]
             if time.time() - cached_time < self._cache_ttl:
-                return cached_data
+                return cached_data.copy()
 
         url = f"{self.BASE_URL}/series/vintagedates"
         params = {
@@ -69,17 +67,10 @@ class FREDALFREDAdapter(PITAdapter):
         }
 
         try:
-            response = self._request_with_retry(url, params)
-            data = response.json()
-            vintage_dates_str = data.get("vintage_dates", [])
-            if not vintage_dates_str:
-                vintages: list[date] = []
-            else:
-                vintages = [
-                    datetime.strptime(v, "%Y-%m-%d").date() for v in vintage_dates_str
-                ]
+            vintages = sorted({date.fromisoformat(value) for value in
+                               self._request_rows(url, params, "vintage_dates")})
             self._vintage_cache[cache_key] = (vintages, time.time())
-            return vintages
+            return vintages.copy()
         except Exception as e:
             raise SourceFetchError("FRED_ALFRED", original_error=e) from e
 
@@ -115,11 +106,9 @@ class FREDALFREDAdapter(PITAdapter):
             params["observation_end"] = end.strftime("%Y-%m-%d")
 
         try:
-            response = self._request_with_retry(url, params)
-            data = response.json()
-
             observations: list[PITObservation] = []
-            for obs_dict in data.get("observations", []):
+            ingested_at = datetime.now(timezone.utc)
+            for obs_dict in self._request_rows(url, params, "observations"):
                 value_str = obs_dict["value"]
                 if value_str == ".":
                     continue
@@ -127,21 +116,37 @@ class FREDALFREDAdapter(PITAdapter):
                     value = float(value_str)
                 except (ValueError, TypeError):
                     continue
+                if not math.isfinite(value):
+                    continue
+                obs_date = date.fromisoformat(obs_dict["date"])
+                if (start is not None and obs_date < start) or (end is not None and obs_date > end):
+                    continue
+
+                start_label = obs_dict.get("realtime_start")
+                end_label = obs_dict.get("realtime_end")
+                realtime_start = date.fromisoformat(start_label) if start_label else None
+                realtime_end = date.fromisoformat(end_label) if end_label else None
+                if (realtime_start is not None and realtime_start > asof_date) or (
+                    realtime_end is not None and realtime_end < asof_date
+                ):
+                    raise ValueError("FRED observation is outside the requested real-time period")
 
                 obs = PITObservation(
-                    series_key=series_id,
+                    series_key=metadata.series_key if metadata else series_id,
                     source="FRED_ALFRED",
                     source_series_id=series_id,
                     asof_date=asof_date,
-                    vintage_date=asof_date,
-                    obs_date=datetime.strptime(obs_dict["date"], "%Y-%m-%d").date(),
+                    vintage_date=selected_vintage,
+                    obs_date=obs_date,
                     value=value,
                     value_raw=value_str,
-                    frequency=self._infer_frequency(obs_dict["date"]),
-                    realtime_start=asof_date,
-                    realtime_end=asof_date,
-                    ingested_at=datetime.utcnow(),
-                    provenance={"realtime_start": obs_dict.get("realtime_start")},
+                    frequency=metadata.frequency if metadata else "",
+                    units=metadata.units if metadata else None,
+                    seasonal_adjustment=metadata.seasonal_adjustment if metadata else None,
+                    realtime_start=realtime_start,
+                    realtime_end=realtime_end,
+                    ingested_at=ingested_at,
+                    provenance={"realtime_start": start_label},
                 )
                 observations.append(obs)
             return observations
@@ -164,5 +169,18 @@ class FREDALFREDAdapter(PITAdapter):
                 time.sleep(2**attempt)
         raise SourceFetchError("FRED_ALFRED", "Max retries exceeded")
 
-    def _infer_frequency(self, date_str: str) -> str:
-        return "M"  # Default to monthly
+    def _request_rows(
+        self, url: str, params: dict[str, str], key: str
+    ) -> list[Any]:
+        rows: list[Any] = []
+        while True:
+            request_params = {**params, "offset": str(len(rows))} if rows else params
+            payload = self._request_with_retry(url, request_params).json()
+            if int(payload.get("offset", len(rows))) != len(rows):
+                raise ValueError(f"Unexpected FRED page offset for {key}")
+            page = payload.get(key, [])
+            rows.extend(page)
+            if len(rows) >= int(payload.get("count", len(rows))):
+                return rows
+            if not page:
+                raise ValueError(f"FRED pagination ended before all {key} were returned")

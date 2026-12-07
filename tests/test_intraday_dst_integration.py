@@ -73,6 +73,11 @@ def test_multi_day_intraday_dataset_across_dst():
 
     # should produce at least one row per session
     X = art.X
-    assert len(X) >= 1
+    assert len(X) == 3
+    assert list(X.index.get_level_values("ts_utc")) == [
+        pd.Timestamp("2021-03-12T14:35:00Z"),
+        pd.Timestamp("2021-03-15T13:35:00Z"),
+        pd.Timestamp("2021-03-16T13:35:00Z"),
+    ]
     # timestamps should be tz-aware UTC
     assert X.index.get_level_values("ts_utc").tz is not None

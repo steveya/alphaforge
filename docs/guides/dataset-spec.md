@@ -92,12 +92,20 @@ The builder always aligns features onto the explicit evaluation grid defined by
 `TimeSpec`, so join policy governs feature-family composition, not whether the
 dataset has a deterministic time/entity index.
 
+Composition happens before expansion onto that grid. With `inner`, a row absent
+from any family has missing values for every feature after grid expansion; with
+`outer`, values from the available families remain at that row.
+
 ## Missingness policy
 
 - `drop_if_any_nan`: keep only final rows where every feature column and the
   target are present
 - `keep`: preserve the aligned dataset even when some features or target rows
   are missing
+
+An empty feature frame must retain its declared columns. The builder preserves
+those columns as missing values, so unavailable features cannot silently vanish
+from the dataset or evade `drop_if_any_nan`.
 
 ## Template behavior expectations
 
@@ -112,6 +120,24 @@ The dataset builder preserves request tags, annotates request/template metadata
 in the catalog, and keeps leakage detection as a best-effort warning when a
 template returns timestamps beyond the requested `asof`.
 
+On daily grids (`B`, `sessions`, `daily`), midnight session labels are mapped
+to session closes, including frames mixing labels and explicit closes. This applies equally to
+features and targets, including targets indexed by `(ts_utc, entity_id)`.
+Explicit close timestamps, intraday timestamps and event-grid timestamps are
+preserved. A target with only a timestamp index is broadcast across the requested
+entities after the same timestamp normalization.
+
+## Fitted feature materialization
+
+When calling `materialize(..., fit_slice=...)`, the effective training slice is
+part of the realization cache identity. Changing its time range, entities,
+as-of cutoff or grid causes a separate materialization. The effective training
+slice is also recorded in the frame metadata and lineage. Calls without an
+explicit training slice fit on the output slice and use the same cache identity
+as passing that slice explicitly. Old materializations whose IDs omitted training
+context are recomputed rather than reused. Callers doing train/test evaluation
+should supply their training slice explicitly.
+
 ## Built-in notebook-ready templates
 
 Alphaforge now ships a small built-in template family for common market-price
@@ -124,6 +150,10 @@ These templates use the canonical adapter-backed loading path
 (`DataContext.from_adapters(...)` plus `ctx.load(...)`) and are intended to
 replace repeated notebook helper cells for lagged returns and trailing
 volatility windows.
+
+For declared adapters these templates load native observations. The dataset
+builder applies the evaluation grid. An `asof` request still requires an
+adapter that supports point-in-time availability.
 
 ```python
 from alphaforge.features import LagReturnsTemplate, RollingVolatilityTemplate

@@ -3,8 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from alphaforge import FirstRateBarsConfig, build_first_rate_bars_context
+from alphaforge.data.contracts import FetchPolicy, UnsupportedOperationError, UnsupportedQueryError
 
 
 def _write_rows(path: Path, rows: list[str]) -> None:
@@ -83,3 +85,54 @@ def test_first_rate_bars_context_discovers_entities_and_fetches_rows(tmp_path) -
     assert index.data["series_key"].tolist() == ["DAX", "DAX"]
     assert "volume" not in index.data.columns
     assert index.data["bar_start_utc"].tolist()[0] == pd.Timestamp("2008-01-02 08:00:00+00:00")
+
+
+def test_bar_contract_empty_selection_validation_and_refresh(tmp_path):
+    raw_dir = tmp_path / "index_level_5m"
+    raw_dir.mkdir()
+    raw_file = raw_dir / "DAX_full_5min.txt"
+    _write_rows(raw_file, ["2008-01-02 03:00:00,1,1,1,1"])
+    ctx = build_first_rate_bars_context(FirstRateBarsConfig.from_base_dir(tmp_path))
+    contract = ctx.describe("index.level_5m")
+    assert contract.result_kind == "observations"
+    assert contract.entity_discovery == "catalog"
+    with pytest.raises(UnsupportedQueryError):
+        ctx.load("index.level_5m", columns=["volume"])
+    with pytest.raises(UnsupportedQueryError):
+        ctx.load("index.level_5m", columns=["close"], asof="2008-01-03")
+    with pytest.raises(UnsupportedOperationError):
+        ctx.prefetch("index.level_5m")
+    empty = ctx.load("index.level_5m", columns=["close"], entities=[])
+    assert empty.data.empty
+    assert list(empty.data.columns) == ["series_key", "obs_date", "close"]
+    assert empty.requested_entities == ()
+    first = ctx.load("index.level_5m", columns=["close"])
+    assert first.data.close.tolist() == [1]
+    _write_rows(raw_file, ["2008-01-02 03:00:00,2,2,2,2"])
+    refreshed = ctx.load("index.level_5m", columns=["close"], policy=FetchPolicy(cache_mode="refresh"))
+    assert refreshed.data.close.tolist() == [2]
+    _write_rows(raw_dir / "NEW_full_5min.txt", ["2008-01-02 03:00:00,3,3,3,3"])
+    expanded = ctx.load("index.level_5m", columns=["close"], policy=FetchPolicy(cache_mode="refresh"))
+    assert expanded.data.series_key.tolist() == ["DAX", "NEW"]
+    assert expanded.data.close.tolist() == [2, 3]
+
+
+@pytest.mark.parametrize(
+    ("rows", "error"),
+    [
+        (["2008-01-02 03:00:00,1,2,1"], "Expected 5 columns"),
+        (["2008-01-02 03:00:00,1,2,1,2,3"], "Expected 5 columns"),
+        (["2008-01-02 03:00:00,1,2,1,"], "finite"),
+        (["2008-01-02 03:00:00,1,2,1,inf"], "finite"),
+        (
+            ["2008-01-02 03:00:00,1,2,1,2", "2008-01-02 03:00:00,2,3,2,3"],
+            "Duplicate timestamps",
+        ),
+    ],
+)
+def test_raw_bars_reject_invalid_rows_before_returning_observations(tmp_path, rows, error):
+    _write_rows(tmp_path / "DAX_full_5min.txt", rows)
+    ctx = build_first_rate_bars_context(FirstRateBarsConfig(index_source_dir=tmp_path))
+
+    with pytest.raises(ValueError, match=error):
+        ctx.load("index.level_5m", columns=["close"])

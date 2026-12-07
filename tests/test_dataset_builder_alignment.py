@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from alphaforge.data.context import DataContext
 from alphaforge.features.dataset_builder import build_dataset
@@ -6,13 +7,17 @@ from alphaforge.features.dataset_spec import (
     DatasetArtifact,
     DatasetSpec,
     FeatureRequest,
+    JoinPolicy,
+    MissingnessPolicy,
     TargetRequest,
     TimeSpec,
     UniverseSpec,
 )
 from alphaforge.features.frame import FeatureFrame
+from alphaforge.features.target_template import TargetFrame
 from alphaforge.features.template import SliceSpec
 from alphaforge.time.calendar import TradingCalendar
+from alphaforge.time.grids import EventGrid
 
 
 class TinyTemplate:
@@ -84,3 +89,96 @@ def test_dataset_alignment():
     # the tiny feature is present only in the first session-AAA cell
     grid = build_grid_utc(cal, spec.time.start, spec.time.end, spec.time.grid)
     assert X.loc[(grid[0], "AAA")]["f"] == 1.0
+
+
+class FixedFrameTemplate:
+    def __init__(self, frame):
+        self.frame = frame
+
+    def transform(self, ctx, params, slice, state):
+        return FeatureFrame(
+            self.frame.copy(),
+            pd.DataFrame({"feature_id": self.frame.columns}).set_index("feature_id"),
+            {},
+        )
+
+
+class FixedTargetTemplate:
+    def __init__(self, series):
+        self.series = series
+
+    def transform(self, ctx, params, slice, state):
+        return TargetFrame(self.series.copy(), {})
+
+
+def _fixed_spec(features, target, *, grid="B", policy="keep", join="outer"):
+    return DatasetSpec(
+        universe=UniverseSpec(["AAA"]),
+        time=TimeSpec(pd.Timestamp("2021-01-04", tz="UTC"), pd.Timestamp("2021-01-05T23:59:59Z"), grid=grid),
+        features=[FeatureRequest(FixedFrameTemplate(frame)) for frame in features],
+        target=TargetRequest(FixedTargetTemplate(target)),
+        missingness=MissingnessPolicy(policy),
+        join_policy=JoinPolicy(join),
+    )
+
+
+@pytest.mark.parametrize("multiindex", [False, True])
+@pytest.mark.parametrize("grid,times", [
+    ("B", ["2021-01-04T00:00:00Z", "2021-01-05T00:00:00Z"]),
+    ("B", ["2021-01-04T16:00:00Z", "2021-01-05T16:00:00Z"]),
+    ("B", ["2021-01-04T00:00:00Z", "2021-01-05T16:00:00Z"]),
+    ("5min", ["2021-01-04T09:35:00Z", "2021-01-05T09:40:00Z"]),
+])
+def test_feature_and_target_timestamps_align_consistently(multiindex, grid, times):
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    index = pd.MultiIndex.from_product([pd.to_datetime(times), ["AAA"]], names=["ts_utc", "entity_id"])
+    frame = pd.DataFrame({"f": [1., 2.]}, index=index)
+    target = pd.Series([10., 20.], index=index if multiindex else pd.to_datetime(times))
+    artifact = build_dataset(ctx, _fixed_spec([frame], target, grid=grid, policy="drop_if_any_nan"), persist=False)
+    assert artifact.X["f"].tolist() == [1., 2.]
+    assert artifact.y.tolist() == [10., 20.]
+    pd.testing.assert_index_equal(artifact.X.index, artifact.y.index)
+
+
+@pytest.mark.parametrize("policy", ["keep", "drop_if_any_nan"])
+def test_empty_feature_preserves_schema_and_missingness(policy):
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    index = pd.MultiIndex.from_arrays([pd.DatetimeIndex([], tz="UTC"), []], names=["ts_utc", "entity_id"])
+    frame = pd.DataFrame({"missing": pd.Series(dtype=float)}, index=index)
+    target = pd.Series([10., 20.], index=pd.date_range("2021-01-04", periods=2, tz="UTC"))
+    artifact = build_dataset(ctx, _fixed_spec([frame], target, policy=policy), persist=False)
+    assert list(artifact.X.columns) == ["missing"]
+    assert list(artifact.catalog.index) == ["missing"]
+    assert artifact.meta["n_features"] == 1
+    assert len(artifact.X) == (2 if policy == "keep" else 0)
+    assert artifact.X["missing"].isna().all()
+    pd.testing.assert_index_equal(artifact.X.index, artifact.y.index)
+
+
+@pytest.mark.parametrize("join", ["inner", "outer"])
+def test_join_composes_source_rows_before_evaluation_grid(join):
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    index = pd.MultiIndex.from_product([pd.date_range("2021-01-04", periods=2, tz="UTC"), ["AAA"]], names=["ts_utc", "entity_id"])
+    first = pd.DataFrame({"a": [1., 2.]}, index=index)
+    second = pd.DataFrame({"b": [3.]}, index=index[1:])
+    target = pd.Series([10., 20.], index=index)
+    artifact = build_dataset(ctx, _fixed_spec([first, second], target, join=join), persist=False)
+    assert len(artifact.X) == 2
+    assert artifact.X.iloc[1].tolist() == [2., 3.]
+    assert pd.isna(artifact.X.iloc[0]["b"])
+    if join == "inner":
+        assert pd.isna(artifact.X.iloc[0]["a"])
+    else:
+        assert artifact.X.iloc[0]["a"] == 1.
+
+
+def test_midnight_event_timestamps_are_preserved():
+    ctx = DataContext(sources={}, calendars={"XNYS": TradingCalendar("XNYS")}, store=None)
+    times = pd.date_range("2021-01-04", periods=2, tz="UTC")
+    index = pd.MultiIndex.from_product([times, ["AAA"]], names=["ts_utc", "entity_id"])
+    frame = pd.DataFrame({"f": [1., 2.]}, index=index)
+    target = pd.Series([10., 20.], index=times)
+    spec = _fixed_spec([frame], target, grid=EventGrid(name="midnight", index=times), policy="drop_if_any_nan")
+    artifact = build_dataset(ctx, spec, persist=False)
+    pd.testing.assert_index_equal(artifact.X.index, index)
+    assert artifact.y.tolist() == [10., 20.]

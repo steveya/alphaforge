@@ -49,6 +49,12 @@ def resolved_date_series(
     return ensure_date_utc(frame[column])
 
 
+def available_after_release_date(dates: pd.Series, *, timezone: str) -> pd.Series:
+    """Use the end of a known local publication date when only the day was supplied."""
+    following_day = dates.dt.tz_localize(None) + pd.Timedelta(days=1)
+    return following_day.dt.tz_localize(timezone).dt.tz_convert("UTC")
+
+
 def resolved_numeric_series(
     frame: pd.DataFrame,
     aliases: Sequence[str],
@@ -123,13 +129,14 @@ class TabularDocumentSourceBase(PublicWebSourceBase):
         url: str,
         source: str,
         artifact_name: str,
+        dtype: type[str] | None = None,
     ) -> pd.DataFrame:
         payload = self._http.get_bytes(
             url=url,
             source=source,
             artifact_name=artifact_name,
         )
-        return parse_csv_bytes(payload)
+        return parse_csv_bytes(payload, dtype=dtype)
 
     def _snapshot_date(self, q: Query) -> pd.Timestamp:
         return self._asof_utc(q).normalize()

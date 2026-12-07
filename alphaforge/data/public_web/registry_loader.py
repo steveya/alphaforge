@@ -34,4 +34,13 @@ def load_registry_entries(
 
 
 def map_registry(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {str(e["entity_id"]): e for e in entries}
+    registry: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        identity = entry.get("entity_id")
+        if identity is None or not str(identity).strip():
+            raise ValueError("Each registry entry requires a nonempty entity_id")
+        key = str(identity)
+        if key in registry:
+            raise ValueError(f"Duplicate registry entity_id: {key!r}")
+        registry[key] = entry
+    return registry

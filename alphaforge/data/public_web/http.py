@@ -3,10 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Mapping, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -35,9 +36,17 @@ class CachedHttpClient:
         artifact_name: str,
         url: str,
         params: Optional[Mapping[str, str]] = None,
+        data: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Path:
         query = urlencode(sorted((params or {}).items()))
-        cache_key = hashlib.sha256(f"{url}?{query}".encode()).hexdigest()[:12]
+        digest = hashlib.sha256(f"{url}?{query}".encode())
+        if data is not None or headers:
+            request_headers = sorted((name.lower(), value) for name, value in (headers or {}).items())
+            digest.update(json.dumps([data is not None, request_headers]).encode())
+            if data is not None:
+                digest.update(data)
+        cache_key = digest.hexdigest()[:12]
         if self.cache_partition == "monthly":
             today = time.gmtime()
             source_dir = (
@@ -57,36 +66,52 @@ class CachedHttpClient:
         artifact_name: str,
         params: Optional[Mapping[str, str]] = None,
         force: bool = False,
+        data: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> bytes:
-        query = urlencode(params or {})
-        full_url = f"{url}?{query}" if query else url
+        parsed = urlsplit(url)
+        query = "&".join(part for part in (parsed.query, urlencode(params or {})) if part)
+        full_url = parsed._replace(query=query, fragment="").geturl()
         path = self._cache_path(
             source=source,
             artifact_name=artifact_name,
             url=url,
             params=params,
+            data=data,
+            headers=headers,
         )
 
         if path.exists() and not force:
             return path.read_bytes()
 
-        payload = self._download_with_retry(full_url)
-        path.write_bytes(payload)
+        payload = self._download_with_retry(full_url, data=data, headers=headers)
+        self._write_cache_file(path, payload)
         metadata = {
-            "url": url,
-            "full_url": full_url,
+            "url": parsed._replace(query="", fragment="").geturl(),
             "cached_at_epoch": time.time(),
         }
-        path.with_suffix(path.suffix + ".json").write_text(
-            json.dumps(metadata), encoding="utf-8"
-        )
+        self._write_cache_file(path.with_suffix(path.suffix + ".json"), json.dumps(metadata).encode())
         return payload
 
-    def _download_with_retry(self, url: str) -> bytes:
+    @staticmethod
+    def _write_cache_file(path: Path, content: bytes) -> None:
+        # Readers may open the cache concurrently with a download or forced refresh.
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                handle.write(content)
+                handle.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def _download_with_retry(
+        self, url: str, *, data: bytes | None = None, headers: Mapping[str, str] | None = None
+    ) -> bytes:
         last_error: Exception | None = None
         for attempt in range(1, self.retries + 1):
             try:
-                req = Request(url, headers={"User-Agent": self.user_agent})
+                req = Request(url, data=data, headers={"User-Agent": self.user_agent, **(headers or {})})
                 with urlopen(req, timeout=self.timeout_seconds) as resp:
                     return resp.read()
             except Exception as exc:
@@ -95,4 +120,5 @@ class CachedHttpClient:
                     time.sleep(self.backoff_seconds * attempt)
         if last_error is None:
             raise RuntimeError("download failed with unknown error")
-        raise RuntimeError(f"download failed for {url}: {last_error}") from last_error
+        endpoint = urlsplit(url)._replace(query="").geturl()
+        raise RuntimeError(f"download failed for {endpoint}: {last_error}") from last_error

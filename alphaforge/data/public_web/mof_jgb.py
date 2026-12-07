@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -112,9 +113,8 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
 
         scored.sort(key=lambda x: (-x[0], x[1]))
         urls: list[str] = list(dict.fromkeys(u for _, u in scored))
-        if self._csv_url not in urls:
-            urls.append(self._csv_url)
-        return urls
+        # Prefer the configured current file on dates where an archive overlaps.
+        return [self._csv_url, *(url for url in urls if url != self._csv_url)]
 
     # ---- CSV parsing ---------------------------------------------------------
 
@@ -253,7 +253,7 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
         out = pd.DataFrame(records)
         if not out.empty:
             out["date"] = ensure_date_utc(out["date"])
-            out["asof_utc"] = out["date"]
+            out["asof_utc"] = self._now_utc()
         return out
 
     # ---- fetch ---------------------------------------------------------------
@@ -264,6 +264,8 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
         schema = self._schema()
 
         frames: list[pd.DataFrame] = []
+        failures: list[tuple[str, Exception]] = []
+        parsed_any = False
         for url in self._discover_csv_urls():
             try:
                 payload = self._http.get_bytes(
@@ -273,16 +275,23 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
                 )
                 wide = self._parse_csv(payload)
                 long = self._to_long(wide)
+                parsed_any = True
                 if not long.empty:
                     frames.append(long)
-                    break  # first successful parse is sufficient
-            except Exception:
-                continue
+            except Exception as exc:
+                failures.append((url, exc))
 
         if not frames:
+            if failures and not parsed_any:
+                url, error = failures[-1]
+                raise RuntimeError(f"No MOF JGB yield CSV could be loaded (last attempt: {url})") from error
             return self._empty_frame(schema)
 
-        out = pd.concat(frames, ignore_index=True)
+        out = (
+            pd.concat(frames, ignore_index=True)
+            .drop_duplicates(subset=["date", "entity_id"])
+            .sort_values("date", kind="stable")
+        )
         return self._finalize(out, q=q, schema=schema, sort_by=[])
 
     # ---- convenience ---------------------------------------------------------
@@ -293,8 +302,8 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
         This is the natural format for yield-curve analysis.
         """
         if q is None:
-            q = Query(table=self.TABLE, columns=["yield_pct", "tenor"])
-        long = self.fetch(q)
+            q = Query(table=self.TABLE, columns=[])
+        long = self.fetch(replace(q, columns=["yield_pct", "tenor"]))
         if long.empty:
             return pd.DataFrame()
         return long.pivot_table(

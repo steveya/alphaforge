@@ -14,28 +14,27 @@ from alphaforge.pit.accessor import PITAccessor
 from alphaforge.pit.adapters.alphaforge_layer import AlphaForgePITLayer
 from alphaforge.pit.adapters.base import PITAdapter
 from alphaforge.pit.observation import PITObservation, SeriesMetadata
+from alphaforge.pit.utils.timestamps import coerce_utc_timestamp, normalize_utc_day
 from alphaforge.time.ref_period import RefFreq, RefPeriod
 
 
 def _normalize_obs_date_key(value: object) -> date:
-    """Normalize AlphaForge obs_date timestamps to canonical date keys.
-
-    AlphaForge may return obs_date timestamps with non-midnight UTC times.
-    We round by adding 12 hours before taking the date to recover period-end keys.
-    """
+    """Read the UTC observation day from a stored observation timestamp."""
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
 
     ts = pd.Timestamp(value)
     if pd.isna(ts):
         raise ValueError("obs_date is missing or NaT")
-    if ts.tz is None:
-        ts = ts.tz_localize("UTC")
-    else:
-        ts = ts.tz_convert("UTC")
-    if ts != ts.normalize():
-        ts = ts + pd.Timedelta(hours=12)
-    return ts.normalize().date()
+    return normalize_utc_day(ts)
+
+
+def _inclusive_day_bound(value: date) -> pd.Timestamp:
+    stamp = coerce_utc_timestamp(value)
+    if isinstance(value, datetime):
+        return stamp
+    # DuckDB stores these timestamps at microsecond precision.
+    return stamp + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
 
 
 class AlphaForgePITAdapter(PITAdapter):
@@ -97,9 +96,9 @@ class AlphaForgePITAdapter(PITAdapter):
         source_series_id = metadata.source_series_id if metadata else series_id
         query_series_key = metadata.series_key if metadata else series_id
 
-        asof_ts = pd.Timestamp(asof_date, tz="UTC")
-        start_ts = pd.Timestamp(start, tz="UTC") if start else None
-        end_ts = pd.Timestamp(end, tz="UTC") if end else None
+        asof_ts = _inclusive_day_bound(asof_date)
+        start_ts = coerce_utc_timestamp(start) if start is not None else None
+        end_ts = _inclusive_day_bound(end) if end is not None else None
 
         if ingest_from_ctx_source and "fred" in self._ctx.sources:
             query = Query(
@@ -173,7 +172,7 @@ class AlphaForgePITAdapter(PITAdapter):
         if not keys:
             return {}
 
-        if ingest_from_ctx_source:
+        if ingest_from_ctx_source and "fred" in self._ctx.sources:
             return {
                 key: self.fetch_asof(
                     key,
@@ -186,38 +185,39 @@ class AlphaForgePITAdapter(PITAdapter):
                 for key in keys
             }
 
-        asof_ts = pd.Timestamp(asof_date, tz="UTC")
-        start_ts = pd.Timestamp(start, tz="UTC") if start else None
-        end_ts = pd.Timestamp(end, tz="UTC") if end else None
-        batch = self._layer.snapshot_multi(keys, asof=asof_ts, start=start_ts, end=end_ts)
+        asof_ts = _inclusive_day_bound(asof_date)
+        start_ts = coerce_utc_timestamp(start) if start is not None else None
+        end_ts = _inclusive_day_bound(end) if end is not None else None
+        metadata_map = metadata_by_key or {}
+        request_keys_by_series: dict[str, list[str]] = {}
+        for key in dict.fromkeys(keys):
+            metadata = metadata_map.get(key)
+            query_key = metadata.series_key if metadata else key
+            request_keys_by_series.setdefault(query_key, []).append(key)
+        batch = self._layer.snapshot_multi(
+            request_keys_by_series, asof=asof_ts, start=start_ts, end=end_ts
+        )
         grouped: dict[str, list[PITObservation]] = {key: [] for key in keys}
 
         if batch.empty:
             return grouped
 
-        metadata_map = metadata_by_key or {}
         for row in batch.itertuples(index=False):
             query_series_key = str(row.series_key)
-            value = row.value
             obs_date_val = _normalize_obs_date_key(row.obs_date)
-            if pd.isna(value):
-                continue
-
-            meta = metadata_map.get(query_series_key)
-            source_series_id = meta.source_series_id if meta else query_series_key
-            frequency = meta.frequency if meta else ""
-            source = meta.source if meta else "alphaforge"
-            obs = PITObservation(
-                series_key=query_series_key,
-                source=source,
-                source_series_id=source_series_id,
-                asof_date=asof_date,
-                vintage_date=asof_date,
-                obs_date=obs_date_val,
-                value=float(value),
-                frequency=frequency,
-            )
-            grouped.setdefault(query_series_key, []).append(obs)
+            for request_key in request_keys_by_series[query_series_key]:
+                meta = metadata_map.get(request_key)
+                obs = PITObservation(
+                    series_key=query_series_key,
+                    source=meta.source if meta else "alphaforge",
+                    source_series_id=meta.source_series_id if meta else request_key,
+                    asof_date=asof_date,
+                    vintage_date=asof_date,
+                    obs_date=obs_date_val,
+                    value=float(row.value),
+                    frequency=meta.frequency if meta else "",
+                )
+                grouped[request_key].append(obs)
 
         return grouped
 
@@ -232,9 +232,14 @@ class AlphaForgePITAdapter(PITAdapter):
         metadata: SeriesMetadata | None = None,
     ) -> list[PITObservation]:
         query_series_key = metadata.series_key if metadata else series_id
-        asof_ts = pd.Timestamp(asof_date, tz="UTC")
+        asof_ts = _inclusive_day_bound(asof_date)
         snap = self._layer.snapshot_ref(
-            query_series_key, asof=asof_ts, start_ref=start_ref, end_ref=end_ref, freq=freq
+            query_series_key,
+            asof=asof_ts,
+            start_ref=start_ref,
+            end_ref=end_ref,
+            freq=freq,
+            obs_date_anchor=(metadata.obs_date_anchor or "end") if metadata else "end",
         )
         observations = []
         series_key = metadata.series_key if metadata else series_id
@@ -265,11 +270,16 @@ class AlphaForgePITAdapter(PITAdapter):
         freq: RefFreq | None = None,
         metadata: SeriesMetadata | None = None,
     ) -> pd.Series:
-        start_ts = pd.Timestamp(start_asof, tz="UTC") if start_asof else None
-        end_ts = pd.Timestamp(end_asof, tz="UTC") if end_asof else None
+        start_ts = coerce_utc_timestamp(start_asof) if start_asof is not None else None
+        end_ts = _inclusive_day_bound(end_asof) if end_asof is not None else None
         query_series_key = metadata.series_key if metadata else series_id
         series = self._layer.revisions_ref(
-            query_series_key, ref, start_asof=start_ts, end_asof=end_ts, freq=freq
+            query_series_key,
+            ref,
+            start_asof=start_ts,
+            end_asof=end_ts,
+            freq=freq,
+            obs_date_anchor=(metadata.obs_date_anchor or "end") if metadata else "end",
         )
         if metadata is not None:
             series = series.rename(metadata.series_key)

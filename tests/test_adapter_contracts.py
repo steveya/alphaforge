@@ -323,3 +323,28 @@ def test_contract_rejects_columns_outside_requested_projection(extra_column, emp
                          False, None, result_kind="observations")
     with pytest.raises(ValueError, match="columns"):
         contract.validate_result(Query("market.ohlcv", ["close"]), result)
+
+
+@pytest.mark.parametrize("column, missing", [("obs_date", "NaT"), ("asof_utc", ""), ("series_key", " ")])
+def test_contract_rejects_missing_identity_after_parsing(column, missing):
+    contract = DatasetContract(
+        columns=frozenset({"value"}), result_kind="revisions",
+        availability_precision="timestamp", availability_basis="release",
+    )
+    frame = pd.DataFrame({"series_key": ["A"], "obs_date": ["2025-01-01"],
+                          "asof_utc": ["2025-01-02T14:00:00Z"], "value": [1.0]})
+    frame[column] = missing
+    result = FetchResult(frame, "provider", "series", True, None, result_kind="revisions",
+                         availability_precision="timestamp", availability_basis="release")
+    with pytest.raises(ValueError, match="observation identities"):
+        contract.validate_result(Query("series", ["value"]), result)
+
+
+def test_contract_and_extraction_compare_the_normalized_observation_identity():
+    frame = pd.DataFrame({"series_key": ["A", "A"], "obs_date": ["2025-01-01", "2025-01-01T00:00Z"],
+                          "close": [1.0, 2.0]})
+    result = FetchResult(frame, "provider", "market.ohlcv", False, None, result_kind="observations")
+    with pytest.raises(ValueError, match="duplicate observation identities"):
+        market_contract().validate_result(Query("market.ohlcv", ["close"]), result)
+    with pytest.raises(ValueError, match="multiple observations"):
+        result.as_timeseries(value_column="close")

@@ -1,6 +1,7 @@
 """AlphaForge: general-purpose data/feature management for financial ML."""
 
 from .data.context import DataContext
+from .data.contracts import DataFetchError, DatasetContract, FetchPolicy
 from .data.fred_source import FREDDataSource
 from .data.panel import PanelFrame
 from .data.pit_source import PITDataSource
@@ -70,6 +71,7 @@ from .pit.exceptions import (
     PITValidationWarning,
 )
 from .pit.guards import ReleaseLagPolicy, effective_asof, pit_leakage_report
+from .pit.ingestion import ingest_fetch_result
 from .pit.models import (
     PITExpressionGraphResult,
     PITExpressionGraphSpec,
@@ -143,6 +145,10 @@ from .time.release_rules import (
 
 __all__ = [
     "DataContext",
+    "DataFetchError",
+    "DatasetContract",
+    "FetchPolicy",
+    "ingest_fetch_result",
     "FREDDataSource",
     "Query",
     "TableSchema",

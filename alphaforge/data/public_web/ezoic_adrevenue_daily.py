@@ -11,8 +11,8 @@ from alphaforge.data.query import Query
 
 from .http import CachedHttpClient
 from .schema_helpers import table_schema
-from .tabular import TabularDocumentSourceBase, artifact_name_from_url
-from .utils import ensure_date_utc, make_entity_id, to_float
+from .tabular import TabularDocumentSourceBase, artifact_name_from_url, resolved_text_series
+from .utils import coalesce_columns, ensure_date_utc, make_entity_id, to_float
 
 
 class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
@@ -51,25 +51,24 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
 
     def _extract_records_from_html(self, html: str) -> list[dict[str, Any]]:
         patterns = [
-            r"window\.__INITIAL_DATA__\s*=\s*(\{.*?\});",
-            r"series\s*:\s*(\[\{.*?\}\])",
+            r"window\.__INITIAL_DATA__\s*=\s*",
+            r"\bseries\s*:\s*",
         ]
+        decoder = json.JSONDecoder()
         for pattern in patterns:
-            match = re.search(pattern, html, flags=re.DOTALL)
-            if not match:
-                continue
-            blob = match.group(1)
-            try:
-                parsed = json.loads(blob)
-                if isinstance(parsed, list):
-                    return self._coerce_records(parsed)
+            for match in re.finditer(pattern, html):
+                try:
+                    parsed, _ = decoder.raw_decode(html[match.end():])
+                except json.JSONDecodeError:
+                    continue
                 if isinstance(parsed, dict):
-                    if isinstance(parsed.get("series"), list):
-                        return self._coerce_records(parsed["series"])
-                    if isinstance(parsed.get("data"), list):
-                        return self._coerce_records(parsed["data"])
-            except json.JSONDecodeError:
-                continue
+                    records = self._coerce_records(parsed.get("series")) or self._coerce_records(
+                        parsed.get("data")
+                    )
+                else:
+                    records = self._coerce_records(parsed)
+                if records:
+                    return records
         return []
 
     def _load_records(self) -> list[dict[str, Any]]:
@@ -83,8 +82,9 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
             if isinstance(parsed, list):
                 return self._coerce_records(parsed)
             if isinstance(parsed, dict):
-                records = parsed.get("data", parsed.get("series", []))
-                return self._coerce_records(records)
+                return self._coerce_records(parsed.get("data")) or self._coerce_records(
+                    parsed.get("series")
+                )
             return []
 
         payload = self._http.get_bytes(
@@ -104,24 +104,18 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
             return self._empty_frame(schema)
 
         frame = pd.DataFrame(records)
-        date_col = "date" if "date" in frame.columns else "day"
-        value_col = "value" if "value" in frame.columns else "index"
-        region_col = "region" if "region" in frame.columns else None
-        category_col = "category" if "category" in frame.columns else None
-
         out = pd.DataFrame(index=frame.index)
-        out["date"] = ensure_date_utc(frame[date_col])
-        out["value"] = to_float(frame[value_col])
-        out["region"] = (
-            frame[region_col].astype(str).str.lower() if region_col else "global"
-        )
-        out["category"] = (
-            frame[category_col].astype(str).str.lower() if category_col else "all"
-        )
+        out["date"] = ensure_date_utc(coalesce_columns(frame, ["date", "day"]))
+        out["value"] = to_float(coalesce_columns(frame, ["value", "index"]))
+        out["region"] = resolved_text_series(frame, ["region"], default="global", case="lower")
+        out["category"] = resolved_text_series(frame, ["category"], default="all", case="lower")
         out["asof_utc"] = self._asof_utc(q)
         out["entity_id"] = [
             make_entity_id("macro", "index", "adrevenue", region, "value", "ezoic")
             for region in out["region"]
         ]
 
+        out = out.dropna(subset=["date"]).drop_duplicates()
+        if out.duplicated(subset=["date", "entity_id"]).any():
+            raise ValueError("Ezoic export contains conflicting records for the same date and region")
         return self._finalize(out, q=q, schema=schema, sort_by=[])

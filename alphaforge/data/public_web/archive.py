@@ -170,9 +170,9 @@ def read_zip_members(
     allowed = tuple(str(suffix).lower() for suffix in suffixes)
     members: list[tuple[str, bytes]] = []
     with zipfile.ZipFile(io.BytesIO(payload)) as zf:
-        for name in zf.namelist():
-            if str(name).lower().endswith(allowed):
-                members.append((name, zf.read(name)))
+        for entry in zf.infolist():
+            if entry.filename.lower().endswith(allowed):
+                members.append((entry.filename, zf.read(entry)))
     return members
 
 

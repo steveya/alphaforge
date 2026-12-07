@@ -168,6 +168,10 @@ PIT transforms support two execution backends:
 - `allow_experimental=False` (default) -> raises `PITExperimentalFeatureError`
 - `allow_experimental=True` -> executes allowed revision-path ops
 
+`start_asof` and incremental watermarks restrict emitted revision-path rows,
+not the history used by lag, difference, rolling, or expanding calculations.
+Incremental results match a full-history calculation at the same cutoff.
+
 ## Ingestion validation contract
 
 `upsert_pit_observations(..., strict=...)` supports ingestion policy modes:
@@ -186,7 +190,29 @@ Error mode rejects:
 
 `validate_pit_observations(df)` returns a `PITValidationReport` for preflight checks.
 
+Derived materialization has a missing-state boundary: once a derived observation
+has a value, a later undefined or removed output is stored as a null revision.
+Latest snapshots retain this missingness until a subsequent valid revision.
+Initial warm-up nulls are omitted. The rule applies to single-input and
+multi-input transforms, pipelines, and expression graphs; bounded runs also
+invalidate values persisted by earlier runs. These rows use the existing nullable
+storage and permissive materialization write policy. Public strict raw ingestion
+continues to reject null required fields.
+
+Persisted results created before this behavior require recomputation over the
+affected as-of range. Materialization also invalidates an existing output when a
+source correction makes the result undefined at the same vintage; repeated runs
+preserve that invalidation without requiring `overwrite=True`.
+
 ## Release helper contract
+
+`list_quarterly_target_releases_asof_multi` falls back to individual queries if
+the adapter's optional batch method is absent or raises `NotImplementedError`.
+A successfully returned empty batch remains an empty result.
+
+`select_vintage_for_asof` and `validate_no_lookahead` normalize all supported
+`date`, `datetime`, and `Timestamp` inputs to UTC instants. Naive inputs are UTC;
+dates mean midnight UTC. Vintage selection returns the original selected object.
 
 ## Ref query contract
 
@@ -341,6 +367,15 @@ these table semantics:
 - `pit.observations`
   - supports only `Query.vintage == "latest"`
   - rejects `Query.vintage_id`
+
+Both tables keep `value` and `asof_utc` in projected results. `entities=[]`
+selects no rows. `fetch_panel` preserves intraday event times and applies the
+cutoff to panel timestamps and known availability. Legacy observations without
+release metadata keep unknown availability.
+
+Durably stored PIT observation and release timestamps must be representable in
+microseconds. Writes with finer precision raise `PITValidationError` before
+insertion because the existing DuckDB tables use `TIMESTAMP`.
 
 Use `PITDataSource.snapshot_query(...)` and `PITDataSource.observations_query(...)` helper constructors for safe defaults.
 

@@ -167,6 +167,35 @@ def test_pipeline_since_run_id_validation(tmp_path):
         pit.apply_pipeline(_sample_pipeline(), incremental=True, since_run_id="does-not-exist")
 
 
+@pytest.mark.parametrize("engine", ["python", "duckdb"])
+@pytest.mark.parametrize("op,params", [
+    ("expanding", {"agg": "mean"}),
+    ("rolling", {"window": 3, "min_periods": 1}),
+    ("diff", {"periods": 2}),
+])
+def test_incremental_revision_pipeline_matches_full_history(tmp_path, engine, op, params):
+    pit = _make_accessor(tmp_path)
+    obs_date = pd.Timestamp("2024-01-01")
+    raw = pd.DataFrame({
+        "series_key": ["X"] * 4,
+        "obs_date": [obs_date] * 4,
+        "asof_utc": pd.date_range("2024-01-02", periods=4, tz="UTC"),
+        "value": [10.0, 12.0, 15.0, 20.0],
+    })
+    pit.upsert_pit_observations(raw.iloc[:3])
+    transform = PITTransformSpec("X", "DERIVED", axis="revision_path", op=op,
+                                 params=params, engine=engine)
+    pipeline = PITPipelineSpec(steps=(PITPipelineStep(name="revision", spec=transform),))
+    pit.apply_pipeline(pipeline, allow_experimental=True)
+    before = pit.get_revision_timeline("DERIVED", obs_date)
+    pit.upsert_pit_observations(raw.iloc[3:])
+    expected = pit.preview_transform(transform, allow_experimental=True)
+    pit.apply_pipeline(pipeline, incremental=True, allow_experimental=True)
+    after = pit.get_revision_timeline("DERIVED", obs_date)
+    pd.testing.assert_series_equal(after.loc[before.index], before)
+    assert after.tolist() == pytest.approx(expected["value"].tolist())
+
+
 def test_pipeline_outputs_available_through_pit_source(tmp_path):
     store = DuckDBParquetStore(root=str(tmp_path))
     pit = PITAccessor(store.conn())

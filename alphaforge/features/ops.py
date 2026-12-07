@@ -27,7 +27,9 @@ def materialize(
     fit_slice: Optional[SliceSpec] = None,
 ) -> FeatureFrame:
     """Materialize a FeatureRealization with caching and (optional) stateful fit."""
-    rid = realization.id()
+    effective_fit_slice = fit_slice or realization.slice
+    # Legacy IDs did not identify training data; never reuse them for fitted work.
+    rid = realization.id(fit_slice=effective_fit_slice)
     store = _require_store(ctx)
 
     if lineage is not None:
@@ -39,6 +41,7 @@ def materialize(
                 "version": template.version,
                 "params": realization.params,
                 "slice": realization.slice.__dict__,
+                "fit_slice": effective_fit_slice.__dict__,
             },
         )
 
@@ -49,7 +52,7 @@ def materialize(
     # stateful fit (optional)
     state = None
     try:
-        st = template.fit(ctx, realization.params, fit_slice or realization.slice)
+        st = template.fit(ctx, realization.params, effective_fit_slice)
     except Exception:
         st = None
 
@@ -72,6 +75,7 @@ def materialize(
         "version": realization.version,
         "params": realization.params,
         "slice": realization.slice.__dict__,
+        "fit_slice": effective_fit_slice.__dict__,
         "upstream_snapshot": realization.upstream_snapshot,
     }
     frame.validate()

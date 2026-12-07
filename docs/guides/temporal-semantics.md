@@ -14,6 +14,17 @@ These are related, but they are not interchangeable. A March observation can
 belong to the `2025Q1` reference period, be released in May, and still be
 unavailable for an April `asof`.
 
+## Session dates
+
+`TradingCalendar.sessions(...)` returns date labels at UTC midnight. Open and
+close helpers interpret the label's date in the configured local timezone;
+they do not convert the label into a previous local date. For example, the
+`2024-07-09` XNYS label with `tz="America/New_York"` opens at `13:30 UTC` and
+closes at `20:00 UTC` on July 9. Intraday grids use the local session dates
+touched by the requested interval and apply the requested timestamp bounds.
+The calendar remains a minimal business-day calendar, without exchange holiday
+or early-close schedules.
+
 ## Reference periods
 
 The canonical typed surface for reference periods is

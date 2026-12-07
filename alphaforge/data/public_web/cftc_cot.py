@@ -43,6 +43,8 @@ _TraderCategorySpec = tuple[str, str, str | None, str | None, str | None, str]
 # Common column names after header normalisation
 _COL_REPORT_DATE = "report_date_as_yyyy_mm_dd"
 _COL_REPORT_DATE_LEGACY = "report_date_as_mm_dd_yyyy"
+_COL_REPORT_DATE_YYMMDD = "as_of_date_in_form_yymmdd"
+_REPORT_DATE_COLUMNS = (_COL_REPORT_DATE, _COL_REPORT_DATE_LEGACY, "report_date")
 _COL_MARKET = "market_and_exchange_names"
 _COL_CFTC_CODE = "cftc_contract_market_code"
 _COL_OI = "open_interest_all"
@@ -203,9 +205,9 @@ _DISAGG_MARKET_NAME_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bWHEAT[- ]SRW\b", re.IGNORECASE), "wheat_srw"),
     (re.compile(r"\bWHEAT[- ]HRW\b", re.IGNORECASE), "wheat_hrw"),
     (re.compile(r"\bCORN\b", re.IGNORECASE), "corn"),
-    (re.compile(r"\bSOYBEAN(S)?\b", re.IGNORECASE), "soybeans"),
     (re.compile(r"\bSOYBEAN OIL\b", re.IGNORECASE), "soybean_oil"),
     (re.compile(r"\bSOYBEAN MEAL\b", re.IGNORECASE), "soybean_meal"),
+    (re.compile(r"\bSOYBEAN(S)?\b", re.IGNORECASE), "soybeans"),
     (re.compile(r"\bLIGHT SWEET CRUDE OIL\b|\bWTI\b", re.IGNORECASE), "wti"),
     (re.compile(r"\bBRENT CRUDE OIL\b", re.IGNORECASE), "brent"),
     (re.compile(r"\bNATURAL GAS\b", re.IGNORECASE), "natgas"),
@@ -270,12 +272,13 @@ def _parse_yymmdd_dates(series: pd.Series) -> pd.Series:
 
 def _parse_report_dates(frame: pd.DataFrame) -> pd.Series:
     """Parse the report-date column across CFTC's header variants."""
-    for candidate in (_COL_REPORT_DATE, _COL_REPORT_DATE_LEGACY, "report_date"):
+    dates = pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns, UTC]")
+    for candidate in _REPORT_DATE_COLUMNS:
         if candidate in frame.columns:
-            return ensure_date_utc(frame[candidate])
-    if "as_of_date_in_form_yymmdd" in frame.columns:
-        return _parse_yymmdd_dates(frame["as_of_date_in_form_yymmdd"])
-    return pd.to_datetime(pd.Series([pd.NaT] * len(frame), index=frame.index), utc=True)
+            dates = dates.fillna(ensure_date_utc(frame[candidate]))
+    if _COL_REPORT_DATE_YYMMDD in frame.columns:
+        dates = dates.fillna(_parse_yymmdd_dates(frame[_COL_REPORT_DATE_YYMMDD]))
+    return dates
 
 
 class _BaseCFTCCoTSource(DataSource):
@@ -369,9 +372,23 @@ class _BaseCFTCCoTSource(DataSource):
 
         frames: list[pd.DataFrame] = []
         for _name, member_payload in read_zip_members(payload, suffixes=(".csv", ".txt")):
-            frames.append(normalize_headers(pd.read_csv(io.BytesIO(member_payload))))
+            try:
+                # Contract codes and YYMMDD dates can have leading zeroes.
+                frame = normalize_headers(pd.read_csv(io.BytesIO(member_payload), dtype=str))
+            except pd.errors.EmptyDataError:
+                continue
+            if not any(
+                column in frame for column in (*_REPORT_DATE_COLUMNS, _COL_REPORT_DATE_YYMMDD)
+            ):
+                continue
+            if not any(
+                long_col in frame and short_col in frame
+                for long_col, short_col, *_ in self.TRADER_CATEGORIES.values()
+            ):
+                continue
+            frames.append(frame)
         if not frames:
-            return pd.DataFrame()
+            raise ValueError("No recognized CoT data table in archive")
         return pd.concat(frames, ignore_index=True)
 
     def _to_long(self, frame: pd.DataFrame) -> pd.DataFrame:
@@ -379,15 +396,15 @@ class _BaseCFTCCoTSource(DataSource):
             return pd.DataFrame()
 
         report_dates = _parse_report_dates(frame)
-        if report_dates.isna().all():
-            return pd.DataFrame()
+        if report_dates.isna().any():
+            raise ValueError("CoT data includes unparseable report dates")
         cftc_codes = (
-            frame[_COL_CFTC_CODE].astype(str)
+            frame[_COL_CFTC_CODE].fillna("")
             if _COL_CFTC_CODE in frame.columns
             else pd.Series("", index=frame.index)
         )
         market_names = (
-            frame[_COL_MARKET].astype(str)
+            frame[_COL_MARKET].fillna("")
             if _COL_MARKET in frame.columns
             else pd.Series("", index=frame.index)
         )
@@ -464,19 +481,23 @@ class _BaseCFTCCoTSource(DataSource):
             raise ValueError(f"Unknown table: {q.table}")
 
         schema = self.schemas()[self.TABLE]
-        start_year = q.start.year if q.start is not None else self.FIRST_YEAR
+        # Queries use publication dates, while archives are grouped by report year.
+        start_year = (
+            (q.start - pd.tseries.offsets.BDay(3)).year
+            if q.start is not None
+            else self.FIRST_YEAR
+        )
         end_year = q.end.year if q.end is not None else pd.Timestamp.now(tz="UTC").year
 
         frames: list[pd.DataFrame] = []
         for planned in self._year_fetches(start_year, end_year):
             try:
-                raw = self._read_zip(planned)
+                long = self._to_long(self._read_zip(planned))
             except Exception as exc:
                 raise RuntimeError(
                     f"Failed to load CFTC archive {planned.url} "
                     f"for source '{self.name}'."
                 ) from exc
-            long = self._to_long(raw)
             if not long.empty:
                 frames.append(long)
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
 from alphaforge.data.adapter import SourceAdapterBase
 from alphaforge.data.context import DataContext
+from alphaforge.data.contracts import DatasetContract
 from alphaforge.data.query import Query
 from alphaforge.data.types import FetchResult
 from alphaforge.features import LagReturnsTemplate, RollingVolatilityTemplate
@@ -171,6 +174,22 @@ def test_rolling_volatility_template_builds_annualized_shifted_windows() -> None
     feature_id = ff.catalog[ff.catalog["window"] == 3].index[0]
     got = ff.X[feature_id].rename(expected.name)
     pd.testing.assert_series_equal(got, expected, check_names=False)
+
+
+def test_market_template_loads_native_observations_through_declared_contract() -> None:
+    class DeclaredMarketAdapter(InMemoryMarketAdapter):
+        def describe(self, dataset):
+            return DatasetContract(frozenset({"close", "volume"}), "observations")
+
+        def fetch(self, query, *, max_staleness=None):
+            return replace(super().fetch(query, max_staleness=max_staleness), result_kind="observations")
+
+    adapter = DeclaredMarketAdapter(_market_frame())
+    context = DataContext.from_adapters(adapter)
+    window = SliceSpec(pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-09"), grid="B")
+    result = LagReturnsTemplate().transform(context, {"lags": [1]}, window, None)
+    assert adapter.fetch_calls[0].grid is None
+    assert result.X.notna().any().any()
 
 
 def test_dataset_spec_recipe_can_use_built_in_market_templates() -> None:

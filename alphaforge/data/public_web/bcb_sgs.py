@@ -41,7 +41,11 @@ class BCBSGSDataSource(PublicWebSourceBase):
         payload = self._http.get_bytes(
             url=url, source="bcb_sgs", artifact_name=f"{code}.csv"
         )
-        frame = pd.read_csv(io.StringIO(payload.decode("utf-8", errors="ignore")))
+        text = payload.decode("utf-8-sig")
+        if not text.strip():
+            return pd.DataFrame()
+        separator = ";" if ";" in text.splitlines()[0] else ","
+        frame = pd.read_csv(io.StringIO(text), sep=separator)
         frame.columns = [str(c).lower() for c in frame.columns]
         return frame
 
@@ -74,7 +78,7 @@ class BCBSGSDataSource(PublicWebSourceBase):
                     "asof_utc": asof_utc,
                 }
             )
-            rows.append(tmp)
+            rows.append(tmp.dropna(subset=["date"]))
 
         out = (
             pd.concat(rows, ignore_index=True)

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
+from ..time.calendar import TradingCalendar
 from ..time.events import EventSource  # NEW
 from ..time.grids import EventGrid as EventGridType  # reuse existing class
 from .dataset_spec import (
@@ -48,6 +49,17 @@ def _apply_override(
 
 def _maybe_sort(df: pd.DataFrame, sort_index: bool) -> pd.DataFrame:
     return df.sort_index() if sort_index else df
+
+
+def _evaluation_times(times, cal: TradingCalendar, grid) -> pd.DatetimeIndex:
+    """Map daily midnight labels to closes; preserve explicit intraday instants."""
+    times = pd.DatetimeIndex(pd.to_datetime(times, utc=True))
+    daily = isinstance(grid, str) and grid.lower() in {"b", "sessions", "daily"}
+    if daily and len(times):
+        return pd.DatetimeIndex([
+            cal.session_close_utc(t) if t == t.normalize() else t for t in times
+        ])
+    return times
 
 
 def _join_feature_frames(
@@ -273,31 +285,17 @@ def build_dataset(
             # best-effort only; don't fail dataset creation for detection issues
             pass
 
-        # If feature frame uses session labels (midnight), convert to session-close timestamps
+        # Normalize before composing families, preserving each family's row support.
         if ff.X is not None and not ff.X.empty:
-            try:
-                times = pd.DatetimeIndex(ff.X.index.get_level_values("ts_utc"))
-                # heuristic: if times are midnight session labels, convert to closes
-                if all(t.hour == 0 for t in times):
-                    entities = ff.X.index.get_level_values("entity_id")
-                    closes = [cal.session_close_utc(t) for t in times]
-                    new_index = pd.MultiIndex.from_arrays(
-                        [pd.DatetimeIndex(closes), entities],
-                        names=["ts_utc", "entity_id"],
-                    )
-                    ff = type(ff)(
-                        pd.DataFrame(
-                            ff.X.values, index=new_index, columns=ff.X.columns
-                        ),
-                        ff.catalog,
-                        ff.meta,
-                    )
-            except Exception:
-                # if index doesn't have expected levels, ignore
-                pass
-            ff.X = ff.X.reindex(full_index)
+            times = _evaluation_times(ff.X.index.get_level_values("ts_utc"), cal, s.grid)
+            ff.X = ff.X.copy()
+            ff.X.index = pd.MultiIndex.from_arrays(
+                [times, ff.X.index.get_level_values("entity_id")],
+                names=["ts_utc", "entity_id"],
+            )
         else:
-            ff.X = pd.DataFrame(index=full_index)
+            columns = ff.X.columns if ff.X is not None else []
+            ff.X = pd.DataFrame(index=full_index[:0], columns=columns)
         feature_frames.append(ff)
 
     X, catalog = _join_feature_frames(
@@ -307,10 +305,7 @@ def build_dataset(
     )
 
     # Ensure X covers the full evaluation index
-    if len(X) > 0:
-        X = X.reindex(full_index)
-    else:
-        X = pd.DataFrame(index=full_index)
+    X = X.reindex(full_index)
 
     # 2) materialize target on *base slice* (but allow override)
     target_slice = _apply_override(base_slice, spec.target.slice_override)
@@ -319,16 +314,22 @@ def build_dataset(
     # Ensure y is a Series with MultiIndex [ts_utc, entity_id]
     if isinstance(y, pd.Series):
         if y.index.nlevels == 1:
-            times = pd.DatetimeIndex(y.index)
-            closes = [cal.session_close_utc(t) for t in times]
+            times = _evaluation_times(y.index, cal, target_slice.grid)
             expanded = pd.MultiIndex.from_product(
-                [pd.DatetimeIndex(closes), list(spec.universe.entities)],
+                [times, list(spec.universe.entities)],
                 names=["ts_utc", "entity_id"],
             )
             y = pd.Series(
                 y.values.repeat(len(spec.universe.entities)),
                 index=expanded,
                 name=y.name,
+            )
+        else:
+            times = _evaluation_times(y.index.get_level_values("ts_utc"), cal, target_slice.grid)
+            y = y.copy()
+            y.index = pd.MultiIndex.from_arrays(
+                [times, y.index.get_level_values("entity_id")],
+                names=["ts_utc", "entity_id"],
             )
         # Reindex y to the full evaluation index, then optionally emit debug logs
         y = y.reindex(full_index)
@@ -362,7 +363,7 @@ def build_dataset(
         "grid": spec.time.grid,
         "start": str(spec.time.start),
         "end": str(spec.time.end),
-        "n_features": int(X.shape[1]) if len(X) else 0,
+        "n_features": int(X.shape[1]),
         "n_rows": int(len(X)),
         "target": target_meta,
     }

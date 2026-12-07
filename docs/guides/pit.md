@@ -70,8 +70,31 @@ Strict mode rejects:
 - duplicate PIT keys in the input frame
 - timezone issues in `asof_utc` / `release_time_utc`
 - future rows where `obs_date > asof_utc`
+- rows whose `asof_utc` precedes their supplied `release_time_utc`
+
+Coercion can advance a row's availability to its supplied release instant.
+
+Derived series preserve a later missing result as a null revision when it
+invalidates an earlier value. Snapshots select that revision and return a missing
+value until a valid result becomes available again; they do not reuse the earlier
+value. Initial transform warm-up rows remain omitted. This applies to transforms,
+pipelines, and expression graphs, including bounded runs that invalidate a value
+from an earlier run. Materialization uses the existing permissive write policy for
+these intentional null revisions; strict ingestion of raw observations still
+rejects null required fields.
+
+Existing materialized series are not rewritten automatically on upgrade. To
+repair previously stale derived snapshots, rerun their transform, pipeline, or
+expression graph over the affected as-of range, including the first invalidating
+release. Replaying a corrected source vintage also replaces an old derived value
+at the same timestamp, with or without `overwrite=True`.
 
 ## Release/ref helpers
+
+Quarterly release batch lookups fall back to individual requests when an adapter
+does not implement its optional batch method. Vintage selection and lookahead
+validation compare UTC instants: aware datetimes retain their offsets, while
+plain dates and naive datetimes are interpreted as UTC (dates at midnight).
 
 ```python
 stream = pit.list_release_stream(\"GDP\", \"2024Q4\", asof=pd.Timestamp(\"2025-03-31\", tz=\"UTC\"))
@@ -398,6 +421,12 @@ spec = PITTransformSpec(
 
 pit.apply_transform(spec, overwrite=True, allow_experimental=True)
 ```
+
+For revision-path transforms, `start_asof` limits the emitted revisions. Earlier
+revision history is still used to calculate lag, difference, rolling, and
+expanding results. Incremental pipelines therefore preserve the same values as a
+full-history calculation, including at the incremental boundary. The experimental
+opt-in remains required.
 
 ### Multi-step pipelines (preview + incremental apply)
 

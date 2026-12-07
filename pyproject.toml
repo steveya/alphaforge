@@ -19,6 +19,7 @@ dependencies = [
     "python-dateutil>=2.9.0.post0",
     "pyarrow>=14.0.1",
     "fredapi>=0.5.2",
+    "requests>=2.31",
     "PyYAML>=6.0.1",
     "structlog>=24.0",
 ]

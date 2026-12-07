@@ -7,7 +7,7 @@ queries for individual series are served from cache.
 
 from __future__ import annotations
 
-import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Mapping, Optional
 
@@ -15,13 +15,19 @@ import duckdb
 import pandas as pd
 
 from ..adapter import SourceAdapterBase
-from ..cache_layer import CacheLayer
-from ..contracts import FetchPolicy, UnsupportedOperationError
+from ..cache_layer import CacheLayer, filter_observations
+from ..contracts import (
+    DataFetchError,
+    DatasetContract,
+    FetchPolicy,
+    UnsupportedOperationError,
+    resolve_fetch_policy,
+)
 from ..query import Query
 from ..transforms.cot_pit import cot_to_pit_observations
-from ..types import CacheManifest, FetchResult
+from ..types import AcquisitionMetadata, CacheManifest, FetchFailure, FetchResult
 
-logger = logging.getLogger(__name__)
+_COLUMNS = ["series_key", "obs_date", "asof_utc", "value", "source"]
 
 _DATASET_SOURCE_NAMES = {
     "cot.tff": "cftc_cot",
@@ -50,6 +56,7 @@ class CFTCAdapter(SourceAdapterBase):
         ]
         | None = None,
         cache_conn: Optional[duckdb.DuckDBPyConnection] = None,
+        cache_namespace: str | None = None,
     ) -> None:
         fetchers = dict(raw_fetchers or {})
         if raw_fetcher is not None:
@@ -61,8 +68,39 @@ class CFTCAdapter(SourceAdapterBase):
         self._raw_fetcher = fetchers.get("cot.tff")
         self.datasets = frozenset(fetchers)
         self._cache: CacheLayer | None = None
+        self.cache_namespace = cache_namespace
         if cache_conn is not None:
-            self._cache = CacheLayer(cache_conn)
+            if cache_namespace is None:
+                raise ValueError("Injected CFTC fetchers require cache_namespace when caching")
+            self._cache = CacheLayer(cache_conn, namespace=cache_namespace)
+
+    def describe(self, dataset: str) -> DatasetContract:
+        if dataset not in self.datasets:
+            raise KeyError(f"CFTCAdapter does not serve dataset '{dataset}'.")
+        return DatasetContract(
+            columns=frozenset(_COLUMNS), result_kind="revisions",
+            availability_precision="date", availability_basis="release", supports_asof=True,
+            supports_prefetch=self._cache is not None,
+            entity_discovery="cached" if self._cache is not None else "none",
+        )
+
+    def _result(
+        self, query: Query, frame: pd.DataFrame, *, cached_at: datetime | None = None,
+        acquired: bool = True, failures: tuple[FetchFailure, ...] = (),
+    ) -> FetchResult:
+        frame = filter_observations(frame, query, availability_precision="date")
+        return FetchResult(
+            data=self.describe(query.table)._project_result(frame, query),
+            source=self.source_name,
+            dataset=query.table, is_pit=True, cached_at=cached_at,
+            result_kind="revisions", availability_precision="date", availability_basis="release",
+            requested_entities=tuple(query.entities) if query.entities is not None else None,
+            failures=failures,
+            acquisitions=(AcquisitionMetadata(
+                start=query.start, end=query.end, asof=query.asof, cached_at=cached_at,
+                cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
+            ),) if acquired else (),
+        )
 
     def _raw_fetch(
         self,
@@ -94,67 +132,52 @@ class CFTCAdapter(SourceAdapterBase):
         policy: FetchPolicy | None = None,
     ) -> FetchResult:
         """Fetch CoT data. First call triggers bulk fetch; subsequent use cache."""
-        if policy is not None:
-            raise UnsupportedOperationError(f"{self.source_name} does not support fetch policy")
         dataset = query.table
-        entities = list(query.entities or [])
-
-        # Try cache for all requested entities
-        if entities and self._cache is not None:
-            cached_frames = []
-            all_cached = True
-            cached_at = None
-
-            for series_key in entities:
-                result = self._cache.lookup(
-                    series_key=series_key,
-                    dataset=dataset,
-                    source=self.source_name,
-                    is_pit=True,
-                    max_staleness=max_staleness,
-                )
-                if result is not None:
-                    df, cached_at = result
-                    cached_frames.append(df)
-                else:
-                    all_cached = False
-                    break
-
-            if all_cached and cached_frames:
-                combined = pd.concat(cached_frames, ignore_index=True)
-                combined["source"] = _DATASET_SOURCE_NAMES.get(dataset, "cftc_cot")
-                return FetchResult(
-                    data=combined,
-                    source=self.source_name,
-                    dataset=query.table,
-                    is_pit=True,
-                    cached_at=cached_at,
-                )
+        self.describe(dataset).validate_query(query)
+        resolved = resolve_fetch_policy(policy, max_staleness)
+        if query.entities is not None and not query.entities:
+            return self._result(query, pd.DataFrame(columns=_COLUMNS), acquired=False)
+        if self._cache is not None:
+            cached = self._cache.lookup_fetch(
+                query=query, source=self.source_name, is_pit=True,
+                policy=resolved,
+            )
+            if cached is not None:
+                frame, cached_at = cached
+                return self._result(query, frame, cached_at=cached_at)
 
         # Cache miss — bulk fetch + transform
-        raw_df = self._raw_fetch(dataset, query.start, query.end)
-        pit_df = self._to_pit(dataset, raw_df)
+        # The raw loader's date is publication time; canonical bounds describe
+        # obs_date, which cot_to_pit_observations shifts back three weekdays.
+        lag = pd.offsets.BDay(3)
+        try:
+            raw_df = self._raw_fetch(
+                dataset,
+                query.start + lag if query.start is not None else None,
+                query.end + lag if query.end is not None else None,
+            )
+        except Exception as exc:
+            message = "Provider acquisition failed"
+            if not resolved.allow_partial:
+                raise DataFetchError(self.source_name, dataset, message) from exc
+            return self._result(
+                query, pd.DataFrame(columns=_COLUMNS), acquired=False,
+                failures=(FetchFailure(None, message, type(exc).__name__),),
+            )
+        pit_df = filter_observations(
+            self._to_pit(dataset, raw_df), replace(query, entities=None, asof=None)
+        )
 
         # Cache the full result
-        if self._cache is not None and not pit_df.empty:
-            self._cache.store(
+        if self._cache is not None:
+            self._cache.store_fetch(
                 pit_df,
-                dataset=dataset,
+                query=query,
                 source=self.source_name,
                 is_pit=True,
             )
 
-        # Filter to requested entities
-        if entities and not pit_df.empty:
-            pit_df = pit_df[pit_df["series_key"].isin(entities)]
-
-        return FetchResult(
-            data=pit_df,
-            source=self.source_name,
-            dataset=query.table,
-            is_pit=True,
-            cached_at=None,
-        )
+        return self._result(query, pit_df)
 
     def prefetch(
         self,
@@ -162,16 +185,28 @@ class CFTCAdapter(SourceAdapterBase):
         asof_range: tuple[date, date] | None = None,
     ) -> CacheManifest:
         """Bulk fetch and cache all CoT data."""
-        start = pd.Timestamp(asof_range[0]) if asof_range else None
-        end = pd.Timestamp(asof_range[1]) if asof_range else None
+        self.describe(dataset)
+        if self._cache is None:
+            raise UnsupportedOperationError("cftc prefetch requires a configured cache")
+        start = pd.Timestamp(asof_range[0], tz="UTC") if asof_range else None
+        end = pd.Timestamp(asof_range[1], tz="UTC") if asof_range else None
+        # Keep prefetch's publication interval and record its observation span.
+        coverage = Query(
+            dataset, columns=[],
+            start=start - pd.offsets.BDay(3) if start is not None else None,
+            end=end - pd.offsets.BDay(3) if end is not None else None,
+        )
 
-        raw_df = self._raw_fetch(dataset, start, end)
-        pit_df = self._to_pit(dataset, raw_df)
+        try:
+            raw_df = self._raw_fetch(dataset, start, end)
+        except Exception as exc:
+            raise DataFetchError(self.source_name, dataset, "Provider acquisition failed") from exc
+        pit_df = filter_observations(self._to_pit(dataset, raw_df), coverage)
 
-        if self._cache is not None and not pit_df.empty:
-            self._cache.store(
+        if self._cache is not None:
+            self._cache.store_fetch(
                 pit_df,
-                dataset=dataset,
+                query=coverage,
                 source=self.source_name,
                 is_pit=True,
             )
@@ -189,9 +224,11 @@ class CFTCAdapter(SourceAdapterBase):
         )
 
     def list_entities(self, dataset: str) -> list[str]:
-        """List cached entity keys, or empty if no cache."""
-        if self._cache is not None:
-            manifest = self._cache.get_manifest(dataset=dataset, source=self.source_name)
-            if manifest is not None:
-                return manifest.entity_keys
+        """List keys discovered in this configured cache."""
+        self.describe(dataset)
+        if self._cache is None:
+            raise UnsupportedOperationError("cftc entity discovery requires a configured cache")
+        manifest = self._cache.get_manifest(dataset=dataset, source=self.source_name)
+        if manifest is not None:
+            return manifest.entity_keys
         return []

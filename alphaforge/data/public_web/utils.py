@@ -68,8 +68,8 @@ def make_entity_id(*parts: str) -> str:
     return ".".join(cleaned)
 
 
-def normalize_ccy(s: str | None) -> str | None:
-    if s is None:
+def normalize_ccy(s: object) -> str | None:
+    if not isinstance(s, str):
         return None
     key = s.strip().lower()
     if not key:
@@ -120,23 +120,22 @@ def bucket_tenor(raw: str | float | pd.Timedelta | None) -> str:
 
 
 def ensure_utc(series: pd.Series) -> pd.Series:
-    values = pd.to_datetime(series, errors="coerce")
-    if getattr(values.dt, "tz", None) is None:
-        return values.dt.tz_localize("UTC")
-    return values.dt.tz_convert("UTC")
+    return pd.to_datetime(series, format="mixed", errors="coerce", utc=True)
 
 
 def ensure_date_utc(series: pd.Series) -> pd.Series:
-    out = ensure_utc(series)
-    normalized = out.map(lambda ts: ts.normalize() if pd.notna(ts) else pd.NaT)
-    return pd.to_datetime(normalized, utc=True)
+    return ensure_utc(series).dt.normalize()
 
 
 def coalesce_columns(df: pd.DataFrame, candidates: Iterable[str]) -> pd.Series:
-    for column in candidates:
-        if column in df.columns:
-            return df[column]
-    return pd.Series([None] * len(df), index=df.index)
+    present = iter(column for column in candidates if column in df.columns)
+    first = next(present, None)
+    if first is None:
+        return pd.Series(None, index=df.index, dtype=object)
+    values = df[first]
+    for column in present:
+        values = values.combine_first(df[column])
+    return values
 
 
 def to_float(series: pd.Series) -> pd.Series:

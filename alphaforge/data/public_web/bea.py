@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -44,21 +45,17 @@ class BEADataSource(RegistryApiSourceBase):
 
     @staticmethod
     def _parse_period(period: str) -> pd.Timestamp | None:
-        txt = str(period)
-        if "Q" in txt:
-            year_txt, quarter_txt = txt.split("Q")
-            month_num = int(quarter_txt) * 3
-            return pd.Timestamp(
-                year=int(year_txt), month=month_num, day=1, tz="UTC"
-            ) + pd.offsets.MonthEnd(0)
-        if "-" in txt:
-            year_txt, month_txt = txt.split("-")[:2]
-            return pd.Timestamp(
-                year=int(year_txt), month=int(month_txt), day=1, tz="UTC"
-            ) + pd.offsets.MonthEnd(0)
-        if len(txt) == 4 and txt.isdigit():
-            return pd.Timestamp(year=int(txt), month=12, day=31, tz="UTC")
-        return None
+        text = period.strip().upper()
+        if re.fullmatch(r"\d{4}Q[1-4]", text):
+            month = int(text[-1]) * 3
+        elif re.fullmatch(r"\d{4}[M-]\d{1,2}(?:-\d{2})?", text):
+            month = int(text[5:].split("-")[0])
+        elif re.fullmatch(r"\d{4}", text):
+            month = 12
+        else:
+            return None
+        date = pd.to_datetime(f"{text[:4]}-{month:02d}", format="%Y-%m", errors="coerce", utc=True)
+        return date + pd.offsets.MonthEnd(0) if pd.notna(date) else None
 
     def _call(self, params: dict) -> dict:
         query = {"UserID": self._api_key, "method": "GetData", **params}
@@ -81,9 +78,20 @@ class BEADataSource(RegistryApiSourceBase):
             error_message="BEADataSource requires q.entities registry keys",
         ):
             params = dict(config.get("params", {}))
+            line_number = config.get("line_number", params.pop("LineNumber", None))
             payload = self._call(params)
-            data_rows = payload.get("BEAAPI", {}).get("Results", {}).get("Data", [])
+            result = payload.get("BEAAPI", {}).get("Results")
+            if not isinstance(result, dict) or "Error" in result:
+                raise ValueError("BEA request did not return observation data")
+            data_rows = result.get("Data", [])
+            has_line_numbers = any("LineNumber" in row for row in data_rows)
             for row in data_rows:
+                if (
+                    line_number is not None
+                    and has_line_numbers
+                    and str(row.get("LineNumber", "")).strip() != str(line_number).strip()
+                ):
+                    continue
                 date = self._parse_period(str(row.get("TimePeriod", "")))
                 if date is None:
                     continue

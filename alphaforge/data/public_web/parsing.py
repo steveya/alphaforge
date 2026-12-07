@@ -24,12 +24,12 @@ def parse_csv_bytes(data: bytes, **kwargs) -> pd.DataFrame:
 def parse_zip_csv_bytes(data: bytes, **kwargs) -> pd.DataFrame:
     rows: list[pd.DataFrame] = []
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        members = [name for name in zf.namelist() if name.lower().endswith(".csv")]
+        members = [entry for entry in zf.infolist() if entry.filename.lower().endswith(".csv")]
         for member in members:
             with zf.open(member) as handle:
                 frame = pd.read_csv(handle, **kwargs)
             frame = normalize_headers(frame)
-            frame["_source_file"] = member
+            frame["_source_file"] = member.filename
             rows.append(frame)
     if not rows:
         return pd.DataFrame()
@@ -39,10 +39,11 @@ def parse_zip_csv_bytes(data: bytes, **kwargs) -> pd.DataFrame:
 def parse_xlsx_bytes(
     data: bytes, *, sheet_names: Iterable[str] | None = None
 ) -> pd.DataFrame:
+    selected = None if sheet_names is None else set(sheet_names)
     sheets = pd.read_excel(io.BytesIO(data), sheet_name=None)
     frames: list[pd.DataFrame] = []
     for name, frame in sheets.items():
-        if sheet_names is not None and name not in set(sheet_names):
+        if selected is not None and name not in selected:
             continue
         out = normalize_headers(frame)
         out["_sheet_name"] = name
@@ -69,7 +70,7 @@ class _SimpleHTMLTableParser(HTMLParser):
         self._in_table = False
         self._in_row = False
         self._in_cell = False
-        self._in_header = False
+        self._row_has_header = False
         self._current_cell: list[str] = []
         self._current_row: list[str] = []
         self._headers: list[str] | None = None
@@ -84,9 +85,10 @@ class _SimpleHTMLTableParser(HTMLParser):
         elif self._in_table and tag == "tr":
             self._in_row = True
             self._current_row = []
+            self._row_has_header = False
         elif self._in_table and self._in_row and tag in {"th", "td"}:
             self._in_cell = True
-            self._in_header = tag == "th"
+            self._row_has_header |= tag == "th"
             self._current_cell = []
 
     def handle_data(self, data: str) -> None:
@@ -98,12 +100,9 @@ class _SimpleHTMLTableParser(HTMLParser):
             value = "".join(self._current_cell).strip()
             self._current_row.append(value)
             self._in_cell = False
-            self._in_header = False
         elif self._in_table and tag == "tr" and self._in_row:
             if self._current_row:
-                if self._headers is None and self._inferred_header_row(
-                    self._current_row
-                ):
+                if self._headers is None and not self._rows and self._row_has_header:
                     self._headers = self._current_row
                 else:
                     self._rows.append(self._current_row)
@@ -111,15 +110,6 @@ class _SimpleHTMLTableParser(HTMLParser):
         elif tag == "table" and self._in_table:
             self._tables.append((self._headers, self._rows))
             self._in_table = False
-
-    @staticmethod
-    def _inferred_header_row(row: list[str]) -> bool:
-        if not row:
-            return False
-        non_numeric = sum(
-            1 for x in row if not x.replace(",", "").replace(".", "").isdigit()
-        )
-        return non_numeric >= max(1, len(row) // 2)
 
     def to_frames(self) -> list[pd.DataFrame]:
         out: list[pd.DataFrame] = []

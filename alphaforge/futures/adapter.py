@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from ..data.adapter import SourceAdapterBase
-from ..data.contracts import FetchPolicy, UnsupportedOperationError
+from ..data.contracts import (
+    DatasetContract,
+    FetchPolicy,
+    UnsupportedOperationError,
+    resolve_fetch_policy,
+)
 from ..data.query import Query
-from ..data.types import FetchResult
+from ..data.types import AcquisitionMetadata, FetchResult
+from ._publication import read_artifacts
 
 DATASET_SPECS = {
     "futures.contract_5m_sparse": {
@@ -39,6 +47,36 @@ DATASET_SPECS = {
         "time_col": "session_close_utc",
     },
 }
+_DATASET_PATHS = {dataset: Path(spec["dir"]) / "data.parquet" for dataset, spec in DATASET_SPECS.items()}
+_MANIFEST_PATH = Path("manifests/entity_manifest.parquet")
+_ROLL_SCHEDULE_PATH = Path("roll_schedules/data.parquet")
+_ARTIFACT_PATHS = (*_DATASET_PATHS.values(), _ROLL_SCHEDULE_PATH, _MANIFEST_PATH)
+
+_OHLCV = ["open", "high", "low", "close", "volume"]
+_BAR_COLUMNS = [
+    "root_symbol", "contract_id", "venue", "source_file", "bar_start_utc", *_OHLCV,
+    "bar_end_utc", "available_at_utc", "session_date", "session_close_utc",
+]
+_EOD_COLUMNS = [
+    "root_symbol", "contract_id", "venue", "session_date", "session_open_utc",
+    "session_close_utc", *_OHLCV, "bar_count", "observed_bar_count", "expected_bar_count",
+    "is_partial_session",
+]
+
+
+def _artifact_columns(dataset: str) -> list[str]:
+    if dataset == "futures.contract_5m_sparse":
+        return list(_BAR_COLUMNS)
+    if dataset == "futures.contract_5m_dense":
+        return [*_BAR_COLUMNS, "is_synthetic_bar"]
+    if dataset == "futures.continuous_5m_execution":
+        return [*_BAR_COLUMNS, "is_synthetic_bar", "active_contract_id", "roll_flag"]
+    if dataset == "futures.continuous_eod_research":
+        return [*_EOD_COLUMNS, "active_contract_id", "roll_flag", "adjustment_factor",
+                "cumulative_adjustment_factor", "raw_open", "raw_high", "raw_low", "raw_close"]
+    if dataset == "futures.contract_eod":
+        return list(_EOD_COLUMNS)
+    raise KeyError(f"Unsupported futures dataset: {dataset}")
 
 
 class FirstRateFuturesAdapter(SourceAdapterBase):
@@ -49,12 +87,38 @@ class FirstRateFuturesAdapter(SourceAdapterBase):
 
     def __init__(self, artifact_root: str | Path) -> None:
         self.artifact_root = Path(artifact_root).resolve()
-        self._manifest_path = self.artifact_root / "manifests" / "entity_manifest.parquet"
+        self._manifest_path = self.artifact_root / _MANIFEST_PATH
+
+    def _columns(self, dataset: str, *, root_exists: bool) -> list[str]:
+        spec = DATASET_SPECS.get(dataset)
+        if spec is None:
+            raise KeyError(f"Unsupported futures dataset: {dataset}")
+        data_path = self.artifact_root / _DATASET_PATHS[dataset]
+        stored_columns = pq.read_schema(data_path).names if root_exists and data_path.exists() else []
+        columns = stored_columns or _artifact_columns(dataset)
+        renames = {spec["entity_col"]: "series_key", spec["time_col"]: "obs_date"}
+        return [renames.get(column, column) for column in columns]
+
+    def describe(self, dataset: str) -> DatasetContract:
+        with read_artifacts(self.artifact_root, _ARTIFACT_PATHS) as root_exists:
+            return self._contract(self._columns(dataset, root_exists=root_exists))
+
+    @staticmethod
+    def _contract(columns: list[str]) -> DatasetContract:
+        return DatasetContract(
+            columns=frozenset(columns), result_kind="observations",
+            entity_discovery="catalog",
+        )
 
     def list_entities(self, dataset: str) -> list[str]:
-        if not self._manifest_path.exists():
+        if dataset not in self.datasets:
+            raise KeyError(f"Unsupported futures dataset: {dataset}")
+        with read_artifacts(self.artifact_root, _ARTIFACT_PATHS) as root_exists:
+            if not root_exists or not self._manifest_path.exists():
+                return []
+            manifest = pd.read_parquet(self._manifest_path)
+        if manifest.empty:
             return []
-        manifest = pd.read_parquet(self._manifest_path)
         subset = manifest[manifest["dataset"] == dataset]
         if subset.empty:
             return []
@@ -64,54 +128,49 @@ class FirstRateFuturesAdapter(SourceAdapterBase):
         self,
         query: Query,
         *,
-        max_staleness: Optional[object] = None,
+        max_staleness: Optional[timedelta] = None,
         policy: FetchPolicy | None = None,
     ) -> FetchResult:
-        if policy is not None:
-            raise UnsupportedOperationError(f"{self.source_name} does not support fetch policy")
-        del max_staleness
-        spec = DATASET_SPECS.get(query.table)
-        if spec is None:
-            raise KeyError(f"Unsupported futures dataset: {query.table}")
-
-        data_path = self.artifact_root / spec["dir"] / "data.parquet"
-        if not data_path.exists():
-            return FetchResult(
-                data=pd.DataFrame(columns=["series_key", "obs_date"]),
-                source=self.source_name,
-                dataset=query.table,
-                is_pit=False,
-                cached_at=None,
-            )
-
-        df = pd.read_parquet(data_path)
-        entity_col = str(spec["entity_col"])
-        time_col = str(spec["time_col"])
-
-        if query.entities:
-            df = df[df[entity_col].isin(list(query.entities))]
-        if query.start is not None:
-            df = df[df[time_col] >= query.start]
-        if query.end is not None:
-            df = df[df[time_col] <= query.end]
-
-        df = df.sort_values([entity_col, time_col]).reset_index(drop=True)
-        df = df.rename(columns={entity_col: "series_key", time_col: "obs_date"})
-
-        keep = ["series_key", "obs_date"]
-        if query.columns:
-            for column in query.columns:
-                if column in df.columns and column not in keep:
-                    keep.append(column)
+        with read_artifacts(self.artifact_root, _ARTIFACT_PATHS) as root_exists:
+            stored_columns = self._columns(query.table, root_exists=root_exists)
+            self._contract(stored_columns).validate_query(query)
+            resolved = resolve_fetch_policy(policy, max_staleness)
+            if resolved.max_age is not None:
+                raise UnsupportedOperationError(
+                    "Local futures artifacts have no acquisition timestamp; max_age is unsupported"
+                )
+            data_path = self.artifact_root / _DATASET_PATHS[query.table]
+            acquired = root_exists and data_path.exists() and (query.entities is None or len(query.entities) > 0)
+            df = pd.read_parquet(data_path) if acquired else pd.DataFrame()
+        if not len(df.columns):
+            # Versions before the empty-artifact schema fix wrote zero columns.
+            df = pd.DataFrame(columns=stored_columns)
         else:
-            keep.extend(
-                column for column in df.columns if column not in keep
-            )
+            df = self._select_observations(df, DATASET_SPECS[query.table], query)
 
+        columns = query.columns if len(query.columns) else df.columns
+        keep = list(dict.fromkeys(["series_key", "obs_date", *columns]))
         return FetchResult(
             data=df[keep].copy(),
             source=self.source_name,
             dataset=query.table,
             is_pit=False,
             cached_at=None,
+            result_kind="observations",
+            requested_entities=tuple(query.entities) if query.entities is not None else None,
+            acquisitions=(AcquisitionMetadata(start=query.start, end=query.end),) if acquired else (),
         )
+
+    @staticmethod
+    def _select_observations(df: pd.DataFrame, spec: dict[str, str], query: Query) -> pd.DataFrame:
+        entity_col = str(spec["entity_col"])
+        time_col = str(spec["time_col"])
+        if not df.empty:
+            if query.entities is not None:
+                df = df[df[entity_col].isin(query.entities)]
+            if query.start is not None:
+                df = df[df[time_col] >= query.start]
+            if query.end is not None:
+                df = df[df[time_col] <= query.end]
+            df = df.sort_values([entity_col, time_col]).reset_index(drop=True)
+        return df.rename(columns={entity_col: "series_key", time_col: "obs_date"})

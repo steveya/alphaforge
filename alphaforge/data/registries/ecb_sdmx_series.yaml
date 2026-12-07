@@ -1,6 +1,12 @@
 - entity_id: "ECB:HICP:EA:CP00:IDX"
-  description: "EA HICP monthly index"
+  description: "Archived EA HICP monthly index (ICP, 2015=100)"
   flowRef: "ICP"
   key: "M.U2.N.000000.4.INX"
+  params:
+    format: "csvdata"
+- entity_id: "ECB:HICP:EA:CP00:I25"
+  description: "EA HICP monthly index, changing composition (HICP, 2025=100)"
+  flowRef: "HICP"
+  key: "M.U2.N.000000.4D0.INX"
   params:
     format: "csvdata"

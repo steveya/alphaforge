@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pandas as pd
 
+from alphaforge.data.contracts import UnsupportedOperationError
 from alphaforge.data.query import Query
 
 from .base import PublicWebSourceBase
@@ -21,11 +24,12 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
     def __init__(
         self,
         *,
-        api_url: str,
+        api_url: str | None = None,
         http_client: CachedHttpClient | None = None,
         cache_dir: str | Path | None = None,
     ) -> None:
-        self._api_url = api_url
+        configured_url = os.getenv("EUREX_REFDATA_API_URL") if api_url is None else api_url
+        self._api_url = configured_url.strip() if configured_url else None
         super().__init__(http_client=http_client, cache_dir=cache_dir)
 
     def schemas(self):
@@ -58,14 +62,25 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
 
+        if not self._api_url:
+            raise UnsupportedOperationError(
+                "Eurex contract reference data requires a normalized JSON export. "
+                "Set EUREX_REFDATA_API_URL or pass api_url."
+            )
         payload = self._http.get_bytes(
             url=self._api_url,
             source="eurex_refdata_contracts",
-            artifact_name=Path(self._api_url.split("?")[0]).name or "refdata.json",
+            artifact_name=Path(urlsplit(self._api_url).path).name or "refdata.json",
         )
 
-        data = json.loads(payload.decode())
-        records = data if isinstance(data, list) else data.get("data", [])
+        data = json.loads(payload)
+        records = data.get("data") if isinstance(data, dict) else data
+        if (
+            (isinstance(data, dict) and data.get("errors"))
+            or not isinstance(records, list)
+            or any(not isinstance(record, dict) for record in records)
+        ):
+            raise ValueError("Eurex requires a normalized JSON export containing a list of contracts")
         frame = pd.DataFrame(records)
 
         schema = self._schema()
@@ -78,6 +93,8 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
             ["symbol", "contract_symbol"],
             default="",
         )
+        if out["symbol"].eq("").any():
+            raise ValueError("Eurex export must include nonempty contract symbols")
         out["product_name"] = resolved_text_series(
             frame,
             ["product_name", "product"],
@@ -88,11 +105,13 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
             ["product_group", "group"],
             default="",
         )
-        out["currency"] = (
-            frame[first_existing(frame, "currency", "ccy")].astype(str).str.lower()
+        out["currency"] = resolved_text_series(
+            frame, ["currency", "ccy"], default="", case="lower"
         )
+        expiry_column = first_existing(frame, "expiry_date", "expiry", "maturity_date")
+        expiry_dates = frame[expiry_column] if expiry_column else pd.Series(pd.NaT, index=frame.index)
         out["expiry_date"] = ensure_date_utc(
-            frame[first_existing(frame, "expiry_date", "expiry", "maturity_date")]
+            expiry_dates
         )
 
         for col in ["underlying", "multiplier", "tick_size", "isin"]:
@@ -114,4 +133,10 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
             for symbol, expiry in zip(out["symbol"].str.lower(), out["expiry_date"])
         ]
 
+        if out["entity_id"].duplicated().any():
+            out = out.drop_duplicates()
+            if out["entity_id"].duplicated().any():
+                raise ValueError(
+                    "Eurex export contains conflicting contracts for the same symbol and expiry month"
+                )
         return self._finalize(out, q=q, schema=schema, sort_by=[])

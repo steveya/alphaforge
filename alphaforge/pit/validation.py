@@ -30,6 +30,7 @@ class PITValidationReport:
     invalid_datetime_rows: int = 0
     naive_asof_rows: int = 0
     naive_release_rows: int = 0
+    premature_asof_rows: int = 0
 
     @property
     def has_errors(self) -> bool:
@@ -41,6 +42,7 @@ class PITValidationReport:
             or self.invalid_datetime_rows
             or self.naive_asof_rows
             or self.naive_release_rows
+            or self.premature_asof_rows
         )
 
     def to_error_message(self) -> str:
@@ -59,6 +61,8 @@ class PITValidationReport:
             parts.append(f"naive_asof_rows={self.naive_asof_rows}")
         if self.naive_release_rows:
             parts.append(f"naive_release_rows={self.naive_release_rows}")
+        if self.premature_asof_rows:
+            parts.append(f"premature_asof_rows={self.premature_asof_rows}")
         return "PIT observation validation failed: " + ", ".join(parts)
 
 
@@ -70,14 +74,11 @@ def validate_pit_observations(df: pd.DataFrame) -> PITValidationReport:
 
     null_required_rows = int(df[list(_REQUIRED_COLUMNS)].isna().any(axis=1).sum())
 
-    duplicate_key_rows = int(
-        df.duplicated(subset=["series_key", "obs_date", "asof_utc"], keep=False).sum()
-    )
-
     invalid_datetime_rows = 0
     naive_asof_rows = 0
     naive_release_rows = 0
     future_rows = 0
+    premature_asof_rows = 0
 
     obs_values = df["obs_date"].tolist()
     asof_values = df["asof_utc"].tolist()
@@ -92,24 +93,31 @@ def validate_pit_observations(df: pd.DataFrame) -> PITValidationReport:
             asof_utc.append(None)
             continue
         try:
+            obs_ts, asof_ts = _coerce_utc(obs_val), _coerce_utc(asof_val)
+            if pd.isna(obs_ts) or pd.isna(asof_ts):
+                raise ValueError("Missing parsed timestamp")
             if _is_naive_timestamp(asof_val):
                 naive_asof_rows += 1
-            obs_utc.append(_coerce_utc(obs_val))
-            asof_utc.append(_coerce_utc(asof_val))
-        except Exception:
+            obs_utc.append(obs_ts)
+            asof_utc.append(asof_ts)
+        except (TypeError, ValueError, OverflowError):
             invalid_datetime_rows += 1
             obs_utc.append(None)
             asof_utc.append(None)
 
     if "release_time_utc" in df.columns:
-        for release_val in release_values:
+        for available, release_val in zip(asof_utc, release_values, strict=True):
             if pd.isna(release_val):
                 continue
             try:
                 if _is_naive_timestamp(release_val):
                     naive_release_rows += 1
-                _coerce_utc(release_val)
-            except Exception:
+                release = _coerce_utc(release_val)
+                if pd.isna(release):
+                    raise ValueError("Missing parsed timestamp")
+                if available is not None and available < release:
+                    premature_asof_rows += 1
+            except (TypeError, ValueError, OverflowError):
                 invalid_datetime_rows += 1
 
     for obs_ts, asof_ts in zip(obs_utc, asof_utc, strict=False):
@@ -118,6 +126,8 @@ def validate_pit_observations(df: pd.DataFrame) -> PITValidationReport:
         if obs_ts > asof_ts:
             future_rows += 1
 
+    identity = pd.DataFrame({"series_key": df["series_key"], "obs_date": obs_utc, "asof_utc": asof_utc})
+    duplicate_key_rows = int(identity.dropna().duplicated(keep=False).sum())
     return PITValidationReport(
         rows=rows,
         missing_required_columns=missing_required_columns,
@@ -127,5 +137,6 @@ def validate_pit_observations(df: pd.DataFrame) -> PITValidationReport:
         invalid_datetime_rows=invalid_datetime_rows,
         naive_asof_rows=naive_asof_rows,
         naive_release_rows=naive_release_rows,
+        premature_asof_rows=premature_asof_rows,
     )
 

@@ -13,6 +13,7 @@ from alphaforge.data.query import Query
 from .base import PublicWebSourceBase
 from .http import CachedHttpClient
 from .schema_helpers import table_schema
+from .tabular import available_after_release_date
 from .utils import (
     ensure_date_utc,
     make_entity_id,
@@ -35,13 +36,14 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
     )
 
     _PERIOD_PATTERN = re.compile(r"(?P<year>\d{4})\s*[:/-]?\s*Q(?P<quarter>[1-4])", re.I)
+    _CONTINUATION_PATTERN = re.compile(r"^\s+Q(?P<quarter>[1-4])\s+", re.I)
     _DATE_PATTERN = re.compile(
         r"("
         r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4}"
         r"|"
         r"\d{4}-\d{2}-\d{2}"
         r"|"
-        r"\d{1,2}/\d{1,2}/\d{4}"
+        r"\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?!\d)"
         r")",
         re.I,
     )
@@ -92,19 +94,32 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
         )
         text = payload.decode("utf-8", errors="ignore")
         records: list[dict[str, object]] = []
+        year: str | None = None
         for line in text.splitlines():
             period_match = self._PERIOD_PATTERN.search(line)
-            if period_match is None:
+            if period_match is not None:
+                year = period_match.group("year")
+            else:
+                period_match = self._CONTINUATION_PATTERN.match(line)
+            if period_match is None or year is None:
                 continue
             date_matches = self._DATE_PATTERN.findall(line)
             if not date_matches:
                 continue
-            release_date = pd.to_datetime(date_matches[-1], errors="coerce")
+            release_text = date_matches[-1]
+            date_prefix, separator, year_token = release_text.rpartition("/")
+            if separator and len(year_token) == 2:
+                survey_year = int(year)
+                release_year = (survey_year // 100) * 100 + int(year_token)
+                if release_year > survey_year + 50:
+                    release_year -= 100
+                elif release_year < survey_year - 50:
+                    release_year += 100
+                release_text = f"{date_prefix}/{release_year}"
+            release_date = pd.to_datetime(release_text, errors="coerce")
             if pd.isna(release_date):
                 continue
-            survey_period = (
-                f"{int(period_match.group('year'))}Q{int(period_match.group('quarter'))}"
-            )
+            survey_period = f"{year}Q{period_match.group('quarter')}"
             records.append(
                 {
                     "survey_period": survey_period,
@@ -148,20 +163,23 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
             or upper_columns.get("SURVEY_DATE")
         )
 
-        id_columns: list[str] = []
-        survey_period = pd.Series(index=cleaned.index, dtype="object")
+        id_columns = [col for col in [year_col, quarter_col, date_col] if col is not None]
         if year_col is not None and quarter_col is not None:
-            id_columns.extend([year_col, quarter_col])
-            year_values = cleaned[year_col].astype("Int64")
-            quarter_values = cleaned[quarter_col].astype("Int64")
-            survey_period = year_values.astype(str) + "Q" + quarter_values.astype(str)
+            years = pd.to_numeric(cleaned[year_col], errors="coerce")
+            quarters = pd.to_numeric(cleaned[quarter_col], errors="coerce")
+            valid = years.between(1000, 9999) & years.mod(1).eq(0) & quarters.isin([1, 2, 3, 4])
+            survey_period = (
+                years.where(valid).astype("Int64").astype("string")
+                + "Q"
+                + quarters.where(valid).astype("Int64").astype("string")
+            )
         elif date_col is not None:
-            id_columns.append(date_col)
-            dates = pd.to_datetime(cleaned[date_col], errors="coerce")
-            survey_period = dates.dt.to_period("Q").astype(str)
+            dates = ensure_date_utc(cleaned[date_col]).dt.tz_localize(None)
+            survey_period = dates.dt.to_period("Q").astype("string").where(dates.notna())
         elif year_col is not None:
-            id_columns.append(year_col)
-            survey_period = cleaned[year_col].astype("Int64").astype(str) + "Q4"
+            years = pd.to_numeric(cleaned[year_col], errors="coerce")
+            valid = years.between(1000, 9999) & years.mod(1).eq(0)
+            survey_period = years.where(valid).astype("Int64").astype("string") + "Q4"
         else:
             return pd.DataFrame()
 
@@ -190,10 +208,7 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
     def _to_long(self) -> pd.DataFrame:
         workbook = self._load_workbook()
         release_calendar = self._load_release_calendar()
-        frames = [
-            self._flatten_sheet(sheet_name, frame)
-            for sheet_name, frame in workbook.items()
-        ]
+        frames = [self._flatten_sheet(sheet_name, frame) for sheet_name, frame in workbook.items()]
         frames = [frame for frame in frames if not frame.empty]
         if not frames:
             return self._empty_frame(self._schema())
@@ -204,15 +219,17 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
         else:
             long["release_date"] = pd.NaT
 
+        long["release_date"] = ensure_date_utc(long["release_date"])
+        long["date"] = long["release_date"].copy()
         missing_release = long["release_date"].isna()
         if missing_release.any():
-            long.loc[missing_release, "release_date"] = self._fallback_date(
+            long.loc[missing_release, "date"] = self._fallback_date(
                 long.loc[missing_release, "survey_period"]
-            ).values
+            )
 
-        long["release_date"] = ensure_date_utc(long["release_date"])
-        long["date"] = long["release_date"]
-        long["asof_utc"] = long["release_date"]
+        long["asof_utc"] = available_after_release_date(
+            long["release_date"], timezone="America/New_York"
+        ).fillna(self._now_utc())
         return long.sort_values(["date", "sheet_name", "series_name"]).reset_index(drop=True)
 
     def fetch(self, q: Query) -> pd.DataFrame:

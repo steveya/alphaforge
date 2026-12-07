@@ -10,7 +10,7 @@ from ..pit.accessor import PITAccessor
 from ..store.duckdb_parquet import DuckDBParquetStore
 from ..store.store import Store
 from ..time.calendar import TradingCalendar
-from .adapter import PolicyAwareSourceAdapter, SourceAdapterBase
+from .adapter import PolicyAwareSourceAdapter, SourceAdapterBase, _require_policy_keyword
 from .contracts import DatasetContract, FetchPolicy, UnsupportedOperationError, resolve_fetch_policy
 from .panel import PanelFrame
 from .query import Query, VintageMode
@@ -137,16 +137,19 @@ class DataContext:
         else:
             panel = PanelFrame.from_long(df)
 
-        # Ensure asof_utc column exists by default for PIT tracking
+        # Preserve availability supplied by the source, including unknown availability.
         if "asof_utc" not in panel.df.columns:
-            if q.asof is not None:
-                panel.df["asof_utc"] = q.asof
-            else:
-                panel.df["asof_utc"] = pd.NaT
+            release_col = schema.release_time_column if schema is not None else None
+            panel.df["asof_utc"] = (
+                panel.df[release_col] if release_col in panel.df.columns else pd.NaT
+            )
 
         # If the source provides a schema and it's a daily/business series,
         # map the input date labels to session close UTC timestamps using calendar.
-        if schema is not None and schema.native_freq in ("B", "D"):
+        if (
+            schema is not None and schema.native_freq in ("B", "D")
+            and schema.event_time_column is None
+        ):
             # determine calendar: prefer q.grid like 'sessions:XNYS' else default 'XNYS'
             cal_name = "XNYS"
             if q.grid and isinstance(q.grid, str) and ":" in q.grid:
@@ -166,9 +169,13 @@ class DataContext:
 
         # first apply start/end/entities pushdowns
         panel = panel.slice(start=q.start, end=q.end, entities=q.entities)
-        # then enforce as-of filtration: drop any rows with ts_utc > q.asof
         if q.asof is not None:
             panel = panel.slice(end=q.asof)
+            available = pd.to_datetime(panel.df["asof_utc"], utc=True, format="mixed")
+            known_by_cutoff = available <= q.asof
+            if schema is None or schema.release_time_column is None:
+                known_by_cutoff |= available.isna()
+            panel = PanelFrame(panel.df.loc[known_by_cutoff])
         if self.universe is not None:
             panel = self.universe.restrict_panel(panel)
         return panel.ensure_sorted()
@@ -250,6 +257,7 @@ class DataContext:
         if policy is None:
             result = adapter.fetch(query, max_staleness=max_staleness)
         else:
+            _require_policy_keyword(adapter.fetch)
             result = cast(PolicyAwareSourceAdapter, adapter).fetch(
                 query, max_staleness=max_staleness, policy=policy,
             )
@@ -346,6 +354,7 @@ class DataContext:
             if policy is None:
                 batch_results = adapter.fetch_many(batch_queries, max_staleness=max_staleness)
             else:
+                _require_policy_keyword(adapter.fetch_many)
                 batch_results = cast(PolicyAwareSourceAdapter, adapter).fetch_many(
                     batch_queries, max_staleness=max_staleness, policy=policy,
                 )

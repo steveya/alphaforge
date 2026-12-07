@@ -94,13 +94,22 @@ class FetchResult:
         if self.acquisitions:
             cached_times = [
                 pd.to_datetime(item.cached_at, utc=True).to_pydatetime()
-                for item in self.acquisitions if item.cached_at is not None
+                for item in self.acquisitions
+                if item.cached_at is not None
             ]
-            object.__setattr__(self, "cached_at", min(cached_times) if cached_times else None)
+            object.__setattr__(
+                self, "cached_at", min(cached_times) if cached_times else None
+            )
         elif self.cached_at is not None:
-            object.__setattr__(self, "cached_at", pd.to_datetime(self.cached_at, utc=True).to_pydatetime())
+            object.__setattr__(
+                self,
+                "cached_at",
+                pd.to_datetime(self.cached_at, utc=True).to_pydatetime(),
+            )
         if self.snapshot_asof is not None:
-            object.__setattr__(self, "snapshot_asof", pd.to_datetime(self.snapshot_asof, utc=True))
+            object.__setattr__(
+                self, "snapshot_asof", pd.to_datetime(self.snapshot_asof, utc=True)
+            )
 
     @property
     def complete(self) -> bool:
@@ -134,7 +143,7 @@ class FetchResult:
         results reject as-of filtering; legacy non-PIT results retain their
         historical behavior of ignoring *asof*.
         """
-        df = self.data.copy()
+        df = self.data.reset_index(drop=True)
         missing = {"obs_date", value_column} - set(df.columns)
         if missing:
             raise ValueError(f"Timeseries result is missing columns: {sorted(missing)}")
@@ -144,39 +153,58 @@ class FetchResult:
             if entity is not None:
                 df = df[df["series_key"] == entity]
             elif df["series_key"].nunique() > 1:
-                raise ValueError("Specify entity= for a result containing multiple series.")
+                raise ValueError(
+                    "Specify entity= for a result containing multiple series."
+                )
         elif entity is not None:
             raise ValueError("Selecting entity requires a series_key column.")
+        obs_dates = pd.to_datetime(df["obs_date"], utc=True, format="mixed")
+        if self.result_kind is not None and obs_dates.isna().any():
+            raise ValueError("Timeseries result contains missing observation dates.")
 
         if self.result_kind == "observations" and asof is not None:
             raise ValueError("Observation results do not support asof filtering.")
-        if self.result_kind == "snapshot" and asof is not None:
-            cutoff = pd.to_datetime(asof, utc=True)
+        cutoff = pd.to_datetime(asof, utc=True) if self.is_pit and asof is not None else None
+        if cutoff is not None and pd.isna(cutoff):
+            raise ValueError("asof cannot be NaT")
+        snapshot = None
+        if self.result_kind == "snapshot":
             snapshot = self.snapshot_asof
+            if snapshot is None or pd.isna(snapshot):
+                raise ValueError("A selected snapshot requires a known snapshot cutoff.")
             if self.availability_precision == "date":
-                cutoff = cutoff.normalize()
-                snapshot = snapshot.normalize() if snapshot is not None else None
-            if snapshot is None or cutoff != snapshot:
-                raise ValueError("A selected snapshot can only serve its own snapshot cutoff.")
+                snapshot = snapshot.normalize()
+        if cutoff is not None and self.availability_precision == "date":
+            cutoff = cutoff.normalize()
+        if snapshot is not None and cutoff is not None and cutoff != snapshot:
+            raise ValueError("A selected snapshot can only serve its own snapshot cutoff.")
 
         if self.is_pit:
             if "asof_utc" not in df:
-                raise ValueError("Availability-aware timeseries require an asof_utc column.")
-            df["asof_utc"] = pd.to_datetime(df["asof_utc"], utc=True)
-            if asof is not None:
-                asof_ts = pd.to_datetime(asof, utc=True)
-                available = df["asof_utc"]
-                if self.availability_precision == "date":
-                    available = available.dt.normalize()
-                    asof_ts = asof_ts.normalize()
-                df = df[available <= asof_ts]
+                raise ValueError(
+                    "Availability-aware timeseries require an asof_utc column."
+                )
+            df["asof_utc"] = pd.to_datetime(df["asof_utc"], utc=True, format="mixed")
+            if self.result_kind is not None and df["asof_utc"].isna().any():
+                raise ValueError("Availability-aware timeseries require known availability.")
+            available = df["asof_utc"]
+            if self.availability_precision == "date":
+                available = available.dt.normalize()
+            if snapshot is not None:
+                if (available > snapshot).any():
+                    raise ValueError("Timeseries result exceeds the selected snapshot cutoff.")
+            elif cutoff is not None:
+                df = df[available <= cutoff]
 
             # Select entire latest rows: groupby.last() would skip null revisions.
-            df = df.sort_values("asof_utc", kind="stable").drop_duplicates("obs_date", keep="last")
+            df = df.sort_values("asof_utc", kind="stable")
+            df = df.loc[~obs_dates.loc[df.index].duplicated(keep="last")]
 
-        df = df.sort_values("obs_date")
-        if df["obs_date"].duplicated().any():
-            raise ValueError("Timeseries result has multiple observations per date; select one entity.")
-        series = df.set_index("obs_date")[value_column]
+        ordered_dates = obs_dates.loc[df.index].sort_values(kind="stable")
+        if ordered_dates.duplicated().any():
+            raise ValueError(
+                "Timeseries result has multiple observations per date; select one entity."
+            )
+        series = df.loc[ordered_dates.index].set_index("obs_date")[value_column]
         series.index.name = "obs_date"
         return series

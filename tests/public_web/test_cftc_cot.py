@@ -47,8 +47,10 @@ class _SequenceHttpClient:
 
     def __init__(self, payloads: dict[str, bytes]) -> None:
         self._payloads = payloads
+        self.calls: list[str] = []
 
     def get_bytes(self, *, url: str, source: str, artifact_name: str, **kw) -> bytes:
+        self.calls.append(url)
         return self._payloads[url]
 
 
@@ -94,6 +96,50 @@ def _make_disagg_legacy_header_source() -> CFTCDisaggregatedCoTSource:
     zip_bytes = _csv_text_to_zip_bytes("legacy_disagg.csv", csv_text)
     http = _MockHttpClient(zip_bytes)
     return CFTCDisaggregatedCoTSource(http_client=http, file_urls=["file:///dummy.zip"])
+
+
+def test_tff_archive_preserves_codes_and_row_level_date_variants() -> None:
+    columns = (
+        "CFTC Contract Market Code,Market and Exchange Names,{date},"
+        "Lev_Money_Positions_Long_All,Lev_Money_Positions_Short_All\n"
+    )
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "modern.csv",
+            columns.format(date="Report_Date_as_YYYY-MM-DD")
+            + "095741,MEXICAN PESO,2025-12-30,10,2\n",
+        )
+        zf.writestr(
+            "legacy.csv",
+            columns.format(date="As_of_Date_In_Form_YYMMDD")
+            + "095741,MEXICAN PESO,260106,11,3\n",
+        )
+    source = CFTCCoTSource(
+        http_client=_MockHttpClient(archive.getvalue()), file_urls=["file:///dummy.zip"]
+    )
+
+    result = source.fetch(Query(
+        table=source.TABLE,
+        columns=["long_positions", "publication_date"],
+        start=pd.Timestamp("2026-01-01"),
+        entities=["futures.mxn.lev_money.cftc"],
+    ))
+
+    assert result["long_positions"].tolist() == [10, 11]
+    assert result["publication_date"].tolist() == list(
+        pd.to_datetime(["2026-01-02", "2026-01-09"], utc=True)
+    )
+
+
+def test_tff_rejects_archive_with_unrecognizable_table() -> None:
+    source = CFTCCoTSource(
+        http_client=_MockHttpClient(_csv_text_to_zip_bytes("other.csv", "hello,value\n1,2\n")),
+        file_urls=["file:///dummy.zip"],
+    )
+
+    with pytest.raises(RuntimeError, match="dummy.zip"):
+        source.fetch(Query(table=source.TABLE, columns=["long_positions"]))
 
 
 class TestCFTCCoTSource:
@@ -335,6 +381,41 @@ class TestCFTCDisaggregatedCoTSource:
         assert "futures.wheat_srw.prod_merc.cftc" in entities
         assert "futures.gold.swap.cftc" in entities
 
+    @pytest.mark.parametrize("contract", [None, "soybeans", "soybean_oil", "soybean_meal"])
+    def test_soybean_products_keep_distinct_entities_and_values(self, contract) -> None:
+        raw = pd.DataFrame(
+            {
+                "Market_and_Exchange_Names": [
+                    "SOYBEANS - CHICAGO BOARD OF TRADE",
+                    "Soybean Oil - CHICAGO BOARD OF TRADE",
+                    "soybean meal - CHICAGO BOARD OF TRADE",
+                ],
+                "Report_Date_as_YYYY-MM-DD": ["2026-01-06"] * 3,
+                "Prod_Merc_Positions_Long_All": [10, 20, 30],
+                "Prod_Merc_Positions_Short_All": [1, 2, 3],
+            }
+        )
+        source = CFTCDisaggregatedCoTSource(
+            http_client=_MockHttpClient(_csv_text_to_zip_bytes("soy.csv", raw.to_csv(index=False))),
+            file_urls=["file:///soy.zip"],
+        )
+        expected = {
+            "futures.soybeans.prod_merc.cftc": 10,
+            "futures.soybean_oil.prod_merc.cftc": 20,
+            "futures.soybean_meal.prod_merc.cftc": 30,
+        }
+        entities = [f"futures.{contract}.prod_merc.cftc"] if contract else None
+        if entities:
+            expected = {entity: expected[entity] for entity in entities}
+
+        result = source.fetch(
+            Query(table=source.TABLE, columns=["long_positions"], entities=entities)
+        )
+
+        assert result["entity_id"].is_unique
+        assert result.set_index("entity_id")["long_positions"].to_dict() == expected
+
+
     def test_entity_filter(self) -> None:
         source = _make_disagg_source()
         df = source.fetch(
@@ -398,3 +479,78 @@ class TestPublicationDate:
         dates = pd.Series([pd.NaT])
         pub = _publication_date(dates)
         assert pd.isna(pub.iloc[0])
+
+
+@pytest.mark.parametrize(
+    ("source_cls", "fixture", "entity", "category"),
+    [
+        (CFTCCoTSource, "sample.csv", "futures.vix.lev_money.cftc", "lev_money"),
+        (
+            CFTCDisaggregatedCoTSource,
+            "sample_disagg.csv",
+            "futures.wheat_srw.prod_merc.cftc",
+            "prod_merc",
+        ),
+    ],
+)
+@pytest.mark.parametrize("start", ["2025-01-01", "2025-01-03", "2025-01-06"])
+def test_cot_archive_years_follow_report_dates(source_cls, fixture, entity, category, start):
+    raw = pd.read_csv(_FIXTURE_DIR / fixture).iloc[[0]].copy()
+    previous = pd.concat([raw, raw], ignore_index=True)
+    previous["Report_Date_as_YYYY-MM-DD"] = ["2024-12-24", "2024-12-31"]
+    current = raw.copy()
+    current["Report_Date_as_YYYY-MM-DD"] = ["2025-01-07"]
+    previous_url = source_cls.URL_TEMPLATE.format(year=2024)
+    current_url = source_cls.URL_TEMPLATE.format(year=2025)
+    http = _SequenceHttpClient(
+        {
+            previous_url: _csv_text_to_zip_bytes("2024.csv", previous.to_csv(index=False)),
+            current_url: _csv_text_to_zip_bytes("2025.csv", current.to_csv(index=False)),
+        }
+    )
+    source = source_cls(http_client=http, trader_categories=[category])
+
+    result = source.fetch(
+        Query(
+            table=source.TABLE,
+            columns=["publication_date"],
+            start=pd.Timestamp(start, tz="UTC"),
+            end=pd.Timestamp("2025-01-10", tz="UTC"),
+            entities=[entity],
+        )
+    )
+
+    expected_dates = ["2025-01-03", "2025-01-10"] if start <= "2025-01-03" else ["2025-01-10"]
+    expected_urls = [previous_url, current_url] if start <= "2025-01-03" else [current_url]
+    assert http.calls == expected_urls
+    assert result["date"].tolist() == list(pd.to_datetime(expected_dates, utc=True))
+    assert result["publication_date"].equals(result["date"])
+    assert result["asof_utc"].equals(result["date"])
+    assert result["entity_id"].eq(entity).all()
+    expected_value = raw[f"{category.title()}_Positions_Long_All"].iloc[0]
+    assert result["long_positions"].eq(expected_value).all()
+
+
+@pytest.mark.parametrize("source_cls", [CFTCCoTSource, CFTCDisaggregatedCoTSource])
+def test_cot_preceding_report_year_failure_is_not_skipped(source_cls):
+    previous_url = source_cls.URL_TEMPLATE.format(year=2024)
+    current_url = source_cls.URL_TEMPLATE.format(year=2025)
+    http = _SequenceHttpClient(
+        {
+            previous_url: b"broken archive",
+            current_url: _csv_text_to_zip_bytes("2025.csv", "report_date\n2025-01-07\n"),
+        }
+    )
+    source = source_cls(http_client=http)
+
+    with pytest.raises(RuntimeError, match=previous_url):
+        source.fetch(
+            Query(
+                table=source.TABLE,
+                columns=["long_positions"],
+                start=pd.Timestamp("2025-01-01", tz="UTC"),
+                end=pd.Timestamp("2025-01-03", tz="UTC"),
+            )
+        )
+
+    assert http.calls == [previous_url]

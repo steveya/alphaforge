@@ -11,8 +11,15 @@ from ._fake_http import FakeHttpClient
 
 
 def test_ec_oil_bulletin_source_fetch(monkeypatch) -> None:
-    html = '<a href="https://example.com/with_tax.xlsx">with</a>'
-    http = FakeHttpClient({"bulletin.html": html.encode(), "with_tax.xlsx": b"dummy"})
+    html = (
+        '<a href="https://example.com/with_tax.xlsx">with</a>'
+        '<a href="https://example.com/without_tax.xlsx?download=1">without</a>'
+    )
+    http = FakeHttpClient({
+        "bulletin.html": html.encode(),
+        "with_tax.xlsx": b"dummy",
+        "without_tax.xlsx": b"dummy",
+    })
     src = ECWeeklyOilBulletinDataSource(
         http_client=http, bulletin_url="https://example.com/bulletin"
     )
@@ -32,5 +39,6 @@ def test_ec_oil_bulletin_source_fetch(monkeypatch) -> None:
         ),
     )
 
-    df = src.fetch(Query(table="ec_oil_bulletin_weekly", columns=["value"]))
-    assert not df.empty
+    df = src.fetch(Query(table="ec_oil_bulletin_weekly", columns=["tax_flag"]))
+    assert set(df["tax_flag"]) == {"WITH_TAX", "NO_TAX"}
+    assert df["entity_id"].nunique() == 2

@@ -3,6 +3,8 @@ import pandas as pd
 from alphaforge.data.context import DataContext
 from alphaforge.data.panel import PanelFrame
 from alphaforge.data.query import Query
+from alphaforge.data.schema import TableSchema
+from alphaforge.time.calendar import TradingCalendar
 
 
 class SimpleSource:
@@ -63,6 +65,30 @@ def test_fetch_panel_respects_asof(dummy_ctx, tmp_path):
     # asof = 10:02 should exclude the 10:05 row
     times = pd.DatetimeIndex(panel.df.index.get_level_values("ts_utc"))
     assert all(times <= pd.Timestamp("2021-01-01T10:02Z"))
+    assert panel.df["asof_utc"].isna().all()
+
+
+def test_fetch_panel_retains_event_times_and_enforces_known_availability():
+    class DailyEventSource(SimpleSource):
+        def schemas(self):
+            return {"events": TableSchema(
+                name="events", required_columns=["value"], canonical_columns=["value"],
+                native_freq="D", time_column="ts_utc", event_time_column="ts_utc",
+                release_time_column="asof_utc",
+            )}
+
+    times = pd.to_datetime(["2021-01-04T14:30Z", "2021-01-04T14:35Z"])
+    source = DailyEventSource(pd.DataFrame({
+        "ts_utc": times, "entity_id": ["A", "A"], "value": [1, 2],
+        "asof_utc": ["2021-01-04T14:45Z", "2021-01-04T16:00Z"],
+    }))
+    ctx = DataContext(sources={"source": source},
+                      calendars={"XNYS": TradingCalendar("XNYS", tz="America/New_York")},
+                      store=None)
+    query = Query("events", ["value"], asof="2021-01-04T15:00Z")
+    panel = ctx.fetch_panel("source", query)
+    assert panel.df["value"].tolist() == [1]
+    assert panel.df.index.get_level_values("ts_utc").tolist() == [times[0]]
 
 
 def test_xnys_trading_minutes_and_daily_close():

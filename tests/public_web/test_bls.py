@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pandas as pd
+
 from alphaforge.data.public_web.bls import BLSDataSource
 from alphaforge.data.query import Query
 
@@ -23,3 +25,39 @@ def test_bls_source_fetch() -> None:
     )
     assert not df.empty
     assert {"date", "entity_id", "asof_utc", "value"}.issubset(df.columns)
+
+
+def test_bls_batches_long_ranges_and_ignores_annual_averages(monkeypatch) -> None:
+    monkeypatch.delenv("BLS_API_KEY", raising=False)
+    calls = []
+
+    def provider(series_ids, start_year, end_year):
+        calls.append((series_ids, start_year, end_year))
+        return {
+            "status": "REQUEST_SUCCEEDED",
+            "Results": {
+                "series": [
+                    {
+                        "seriesID": series_ids[0],
+                        "data": [
+                            {"year": str(start_year), "period": "M13", "value": "100"},
+                            {"year": str(start_year), "period": "M01", "value": "99"},
+                        ],
+                    }
+                ]
+            },
+        }
+
+    src = BLSDataSource(response_provider=provider)
+    df = src.fetch(Query(src.TABLE, ["value"], start="2000-01-01", end="2020-12-31",
+                         entities=["CUUR0000SA0", "cuur0000sa0"]))
+    assert calls == [
+        (["CUUR0000SA0"], 2000, 2009),
+        (["CUUR0000SA0"], 2010, 2019),
+        (["CUUR0000SA0"], 2020, 2020),
+    ]
+    assert df["entity_id"].tolist() == ["cuur0000sa0"] * 3
+    assert df["date"].tolist() == list(pd.to_datetime(
+        ["2000-01-31", "2010-01-31", "2020-01-31"], utc=True
+    ))
+    assert df["value"].tolist() == [99, 99, 99]

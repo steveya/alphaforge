@@ -51,6 +51,8 @@ class DTCCPPDSource(PublicWebSourceBase):
         self._api_base_url = api_base_url.rstrip("/")
         self._jurisdiction = jurisdiction.upper()
         self._jurisdiction_lower = jurisdiction.lower()
+        if source_mode not in {"auto", "slice", "cumulative"}:
+            raise ValueError("source_mode must be auto, slice, or cumulative")
         self._source_mode = source_mode
         self._asset_codes = asset_codes
         self._list_provider = list_provider
@@ -116,7 +118,7 @@ class DTCCPPDSource(PublicWebSourceBase):
             ),
         }
 
-    def _download_file(self, file_name: str, report_type: str) -> bytes:
+    def _download_file(self, file_name: str, report_type: str, *, force: bool = False) -> bytes:
         if self._artifact_provider is not None:
             return self._artifact_provider(file_name)
 
@@ -126,28 +128,33 @@ class DTCCPPDSource(PublicWebSourceBase):
             url=url,
             source="dtcc_ppd",
             artifact_name=file_name,
+            force=force,
         )
 
-    def _list_reports(self, report_type: str, asset_code: str) -> list[dict]:
+    def _list_reports(self, report_type: str, asset_code: str, *, force: bool = False) -> list[dict]:
         if self._list_provider is not None:
-            return self._list_provider(report_type, asset_code)
-
-        url = f"{self._api_base_url}/{report_type}/{self._jurisdiction}/{asset_code}"
-        payload = self._http.get_bytes(
-            url=url,
-            source="dtcc_ppd",
-            artifact_name=f"{report_type}_{self._jurisdiction}_{asset_code}.json",
-        )
-        parsed = json.loads(payload.decode())
-        return parsed if isinstance(parsed, list) else []
+            parsed = self._list_provider(report_type, asset_code)
+        else:
+            url = f"{self._api_base_url}/{report_type}/{self._jurisdiction}/{asset_code}"
+            payload = self._http.get_bytes(
+                url=url,
+                source="dtcc_ppd",
+                artifact_name=f"{report_type}_{self._jurisdiction}_{asset_code}.json",
+                force=force,
+            )
+            parsed = json.loads(payload.decode())
+        if not isinstance(parsed, list) or any(not isinstance(row, dict) for row in parsed):
+            raise ValueError(f"DTCC report listing for {report_type} {asset_code} must be a list of objects")
+        return parsed
 
     @staticmethod
     def _extract_file_date(file_name: str) -> pd.Timestamp | None:
-        match = re.search(r"_(\d{4})_(\d{2})_(\d{2})(?:_|\.zip$)", file_name)
+        match = re.search(r"_(\d{4})_(\d{2})_(\d{2})(?:_|\.zip$)", file_name, re.I)
         if not match:
             return None
         y, m, d = match.groups()
-        return pd.Timestamp(f"{y}-{m}-{d}", tz="UTC")
+        date = pd.to_datetime(f"{y}-{m}-{d}", format="%Y-%m-%d", errors="coerce", utc=True)
+        return date if pd.notna(date) else None
 
     def _select_report_types(self, table: str) -> tuple[str, ...]:
         if self._source_mode == "slice":
@@ -159,31 +166,29 @@ class DTCCPPDSource(PublicWebSourceBase):
         return ("slice", "cumulative")
 
     def _collect_report_files(
-        self, *, start: pd.Timestamp, end: pd.Timestamp, table: str
+        self, *, start: pd.Timestamp, end: pd.Timestamp, table: str, force: bool = False
     ) -> list[dict]:
         selected_types = self._select_report_types(table)
         records: list[dict] = []
 
         for report_type in selected_types:
             for asset_code in self._asset_codes:
-                rows = self._list_reports(report_type, asset_code)
+                rows = self._list_reports(report_type, asset_code, force=force)
                 for row in rows:
                     file_name = str(row.get("fileName") or "")
                     if not file_name.lower().endswith(".zip"):
                         continue
 
                     raw_dissem = row.get("dissemDTM")
-                    if isinstance(raw_dissem, str):
-                        ts = pd.Timestamp(raw_dissem)
-                        dissem = (
-                            ts.tz_localize("UTC")
-                            if ts.tzinfo is None
-                            else ts.tz_convert("UTC")
-                        )
-                    else:
-                        dissem = pd.NaT
+                    dissem = (
+                        pd.to_datetime(raw_dissem, errors="coerce", utc=True)
+                        if isinstance(raw_dissem, str)
+                        else pd.NaT
+                    )
                     file_date = self._extract_file_date(file_name)
 
+                    if table == self.DAILY_TABLE and pd.notna(dissem) and dissem > end:
+                        continue
                     in_window = False
                     if pd.notna(dissem) and start <= dissem <= end + pd.Timedelta(
                         days=1
@@ -214,25 +219,34 @@ class DTCCPPDSource(PublicWebSourceBase):
         return list(unique.values())
 
     def _load_events_for_range(
-        self, start: pd.Timestamp, end: pd.Timestamp, table: str
+        self, start: pd.Timestamp, end: pd.Timestamp, table: str, *, force: bool = False
     ) -> pd.DataFrame:
         parts: list[pd.DataFrame] = []
 
-        files = self._collect_report_files(start=start, end=end, table=table)
+        files = self._collect_report_files(start=start, end=end, table=table, force=force)
         for file_ref in files:
             payload = self._download_file(
                 file_ref["file_name"],
                 report_type=file_ref["report_type"],
+                force=force,
             )
-            parsed = parse_zip_csv_bytes(payload)
+            # Dissemination IDs are opaque identifiers, even when all digits.
+            parsed = parse_zip_csv_bytes(payload, dtype=str)
+            if parsed.columns.empty:
+                raise ValueError(f"DTCC report {file_ref['file_name']} contains no CSV table")
             if not parsed.empty:
-                parsed["_dtcc_file_name"] = file_ref["file_name"]
-                parsed["_dtcc_report_type"] = file_ref["report_type"]
+                parsed["_dtcc_file_available_at"] = file_ref["dissem_dtm"]
                 parts.append(parsed)
         if not parts:
             return pd.DataFrame()
         raw = pd.concat(parts, ignore_index=True)
-        return self._normalize_events(raw)
+        events = self._normalize_events(raw)
+        identified = events["trade_id"].notna() & events["reported_at_utc"].notna()
+        identity_columns = events.columns.drop("asof_utc")
+        repeated = events.duplicated(subset=identity_columns, keep=False)
+        identified_copies = events.loc[identified & repeated].sort_values("asof_utc", kind="stable")
+        duplicate_copies = identified_copies.duplicated(subset=identity_columns)
+        return events.drop(index=duplicate_copies.index[duplicate_copies])
 
     def _normalize_events(self, raw: pd.DataFrame) -> pd.DataFrame:
         out = pd.DataFrame(index=raw.index)
@@ -270,7 +284,7 @@ class DTCCPPDSource(PublicWebSourceBase):
 
         out["currency"] = (
             coalesce_columns(raw, ["currency", "notional_currency", "ccy"])
-            .map(normalize_ccy)
+            .map(normalize_ccy, na_action="ignore")
             .fillna("unk")
         )
 
@@ -307,7 +321,7 @@ class DTCCPPDSource(PublicWebSourceBase):
 
         out["trade_id"] = coalesce_columns(
             raw, ["trade_id", "dissemination_id"]
-        ).astype(str)
+        ).astype("string").str.strip().replace("", pd.NA)
         out["venue"] = coalesce_columns(raw, ["venue", "sef"]).fillna("").astype(str)
         out["effective_date"] = effective
         out["maturity_date"] = maturity
@@ -317,7 +331,13 @@ class DTCCPPDSource(PublicWebSourceBase):
         )
         out["cleared"] = cleared.isin({"1", "true", "yes", "y"})
 
-        out["asof_utc"] = out["reported_at_utc"].fillna(self._now_utc())
+        file_available_at = ensure_utc(coalesce_columns(raw, ["_dtcc_file_available_at"]))
+        reported_at = out["reported_at_utc"]
+        available_at = reported_at.where(
+            file_available_at.isna() | (reported_at >= file_available_at),
+            file_available_at,
+        )
+        out["asof_utc"] = available_at.fillna(self._now_utc())
 
         asset_norm = (
             out["asset_class"]
@@ -383,22 +403,22 @@ class DTCCPPDSource(PublicWebSourceBase):
         )
         return daily
 
-    def fetch(self, q: Query) -> pd.DataFrame:
+    def fetch(self, q: Query, *, force: bool = False) -> pd.DataFrame:
         if q.table not in {self.EVENTS_TABLE, self.DAILY_TABLE}:
             raise ValueError(f"Unknown table: {q.table}")
 
-        now_utc = self._now_utc()
-        start = q.start or (now_utc.normalize() - pd.Timedelta(days=7))
-        end = q.end or now_utc
-
-        events = self._load_events_for_range(start=start, end=end, table=q.table)
         schema = self._schema(q.table)
+        now_utc = self._now_utc()
+        load_end = q.end or now_utc
+        if q.table == self.DAILY_TABLE:
+            # Later cumulative reports can contain earlier executions.
+            load_end = min(now_utc, q.asof) if q.asof is not None else now_utc
+        start_anchor = min(q.end, load_end) if q.end is not None else load_end
+        start = q.start or (start_anchor.normalize() - pd.Timedelta(days=7))
+
+        events = self._load_events_for_range(start=start, end=load_end, table=q.table, force=force)
         if events.empty:
-            return self._empty_frame(
-                schema,
-                time_col=schema.time_column,
-                entity_col=schema.entity_column,
-            )
+            return self._finalize(self._empty_frame(schema), q=q, schema=schema)
 
         if q.table == self.EVENTS_TABLE:
             return self._finalize(
@@ -410,6 +430,8 @@ class DTCCPPDSource(PublicWebSourceBase):
                 sort_by=[],
             )
 
+        if q.asof is not None:
+            events = events.loc[events["asof_utc"] <= q.asof]
         daily = self._aggregate_daily(events)
         return self._finalize(
             daily,

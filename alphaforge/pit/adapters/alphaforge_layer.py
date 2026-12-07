@@ -9,10 +9,10 @@ from typing import Any
 import pandas as pd
 
 from alphaforge.data.context import DataContext
-from alphaforge.pit.accessor import PITAccessor
+from alphaforge.pit.accessor import PITAccessor, _register_dataframe
 from alphaforge.pit.transforms import EngineMismatchPolicy, PITTransformResult, PITTransformSpec
 from alphaforge.pit.utils.timestamps import coerce_utc_timestamp, normalize_utc_day
-from alphaforge.time.ref_period import RefFreq, coerce_ref_period
+from alphaforge.time.ref_period import ObsDateAnchor, RefFreq
 
 
 class AlphaForgePITLayer:
@@ -56,17 +56,15 @@ class AlphaForgePITLayer:
         end_ref: object | None = None,
         *,
         freq: RefFreq | None = None,
+        obs_date_anchor: ObsDateAnchor = "end",
     ) -> pd.Series:
-        if start_ref is not None:
-            start_ref = coerce_ref_period(start_ref, freq=freq)
-        if end_ref is not None:
-            end_ref = coerce_ref_period(end_ref, freq=freq)
         return self._pit.get_snapshot_ref(
             series_key,
             asof=asof,
             start_ref=start_ref,
             end_ref=end_ref,
             freq=freq,
+            obs_date_anchor=obs_date_anchor,
         )
 
     def revisions(
@@ -102,10 +100,15 @@ class AlphaForgePITLayer:
         end_asof: pd.Timestamp | None = None,
         *,
         freq: RefFreq | None = None,
+        obs_date_anchor: ObsDateAnchor = "end",
     ) -> pd.Series:
-        ref = coerce_ref_period(ref, freq=freq)
         return self._pit.get_revision_timeline_ref(
-            series_key, ref=ref, start_asof=start_asof, end_asof=end_asof, freq=freq
+            series_key,
+            ref=ref,
+            start_asof=start_asof,
+            end_asof=end_asof,
+            freq=freq,
+            obs_date_anchor=obs_date_anchor,
         )
 
     def upsert(self, df: pd.DataFrame) -> None:
@@ -210,7 +213,7 @@ class AlphaForgePITLayer:
             return _empty
 
         conn = self._ctx.pit.conn
-        conn.register("pit_asof_requests", req)
+        _register_dataframe(conn, "pit_asof_requests", req)
         try:
             df = conn.execute(
                 """

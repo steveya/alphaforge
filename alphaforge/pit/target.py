@@ -194,7 +194,16 @@ def list_quarterly_target_releases_asof_multi(
         try:
             releases = adapter.list_pit_observations_asof_multi(requests)
         except NotImplementedError:
-            releases = pd.DataFrame()
+            return {
+                ref: list_quarterly_target_releases_asof(
+                    adapter,
+                    series_key=series_key,
+                    ref_quarter=ref,
+                    asof_date=asof_date,
+                    obs_date_anchor=obs_date_anchor,
+                )
+                for ref in refs
+            }
         out: dict[str, pd.DataFrame] = {}
         if not releases.empty and "request_id" in releases.columns:
             grouped = releases.groupby("request_id", sort=False)
