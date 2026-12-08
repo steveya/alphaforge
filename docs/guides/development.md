@@ -47,12 +47,13 @@ builds the artifacts, checks the installed wheel in a clean environment, and
 records the source commit and SHA-256 checksums. The same workflow runs the
 build check for pull requests.
 
-The build runs the 0.1 workflow suite from the installed wheel with the DuckDB
+The build runs the supported workflow suite from the installed wheel with the DuckDB
 minimum declared in `pyproject.toml` and the newest version pip resolves for the
 runner. The suite covers FRED snapshot cache parity and rejection on ingestion,
 DTCC revision cutoffs and repeated ingestion, First Rate restart recovery
 and exact FX close marks, Ezoic cache clocks, and single-writer PIT publication
-and rollback. Tests use local fixtures and run outside the checkout.
+and rollback. It also covers bounded ALFRED revision acquisition and pinned
+dataset replay. Tests use local fixtures and run outside the checkout.
 
 To run the suite locally, create an isolated environment and install the
 verified candidate wheel and pytest. Repeat in a new environment with
@@ -106,13 +107,17 @@ the corresponding changelog section and create the draft with those files.
     gh release create "$release_tag" "$artifact_dir"/* --repo steveya/alphaforge --verify-tag --draft --notes-file RELEASE_NOTES.md
 ```
 
-In the verified consumer graph, nowcast-data and positioning use the same
-Alphaforge Git commit. Positioning pins a backtester revision that declares
-that same Alphaforge commit. Resolve direct and transitive requirements in
-a fresh environment when updating those pins to adopt a new artifact.
+Resolve each consumer's direct and transitive requirements in a fresh
+environment when updating pins. Positioning's pinned backtester revision
+must resolve the same Alphaforge dependency as positioning itself. Audit
+the declared pins separately from candidate-wheel compatibility.
 
 To rehearse compatibility before updating consumer manifests, first resolve
 and record the declared Git pins in a fresh test environment. Reinstall only
 Alphaforge with `python -m pip install --force-reinstall --no-deps /path/to/verified-wheel.whl`.
 Run `python -m pip check` and the representative integrations. Record the
 tested wheel digest alongside the declared Git pins.
+
+For the 1.0 gate, run the installed nowcast benchmark replay and the
+0.1.0 store upgrade rehearsal. Keep the archive, benchmark outputs, and
+consumer dependency and compatibility evidence. [Pinned replay release gate](pit-release-acceptance.md).

@@ -12,6 +12,15 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Recorded PIT replay and 1.0 acceptance
+
+Open a backed-up 0.1.0 store with the candidate and verify its existing
+snapshots, cache receipts, and fitted state before taking a first bounded
+pin. The pin captures the rows retained at adoption. Each acquisition ID
+still comes from its recorded lineage. Create a separate store when
+rebuilding a history from a different availability policy.
+[Pinned replay release gate](pit-release-acceptance.md).
+
 ### ALFRED date-precision histories
 
 Applications that need revision histories can opt into `macro.alfred.revisions`.
