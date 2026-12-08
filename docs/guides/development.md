@@ -47,6 +47,23 @@ builds the artifacts, checks the installed wheel in a clean environment, and
 records the source commit and SHA-256 checksums. The same workflow runs the
 build check for pull requests.
 
+The build runs the 0.1 workflow suite from the installed wheel with the DuckDB
+minimum declared in `pyproject.toml` and the newest version pip resolves for the
+runner. The suite covers FRED snapshot cache parity and rejection on ingestion,
+DTCC revision cutoffs and repeated ingestion, First Rate restart recovery,
+Ezoic cache clocks, and single-writer PIT publication and rollback. Tests use
+local fixtures and run outside the checkout.
+
+To run the suite locally, create an isolated environment and install the
+candidate wheel and pytest. Repeat with the supported DuckDB floor.
+
+```bash
+python -m venv /tmp/alphaforge-wheel-gate
+/tmp/alphaforge-wheel-gate/bin/python -m pip install ./dist/*.whl pytest
+/tmp/alphaforge-wheel-gate/bin/python -m pip check
+/tmp/alphaforge-wheel-gate/bin/python -I scripts/check_release_workflows.py
+```
+
 For a release rehearsal, dispatch `release.yml` at the approved candidate
 branch or use the artifact from a reviewed pull request. Download
 `steveya-alphaforge-dist` from the chosen Actions run. Verify `SOURCE_COMMIT`
@@ -92,3 +109,6 @@ also pins the backtester revision with that dependency. Update the pins
 together when adopting a subsequent artifact, and resolve the combined graph
 in a fresh environment. Check both the direct and transitive requirements
 before replacing the verified installation instructions with the new wheel.
+To rehearse compatibility before updating consumer manifests, first resolve the
+declared Git pins in a fresh test environment. Then replace only Alphaforge
+with the verified local wheel and rerun representative integrations there.

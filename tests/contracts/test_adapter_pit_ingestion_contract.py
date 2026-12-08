@@ -52,10 +52,17 @@ def test_configured_acquisitions_require_explicit_promotion_to_pit(tmp_path):
     assert cached.acquisitions[0].cache_namespace == "first"
     assert ctx.pit.conn.execute("SELECT count(*) FROM pit_observations").fetchone()[0] == 0
 
-    assert ingest_fetch_result(ctx.pit, cached, series_key_map={entity: "research.eur.trades"}) == 2
-    assert ctx.pit.get_snapshot("research.eur.trades", pd.Timestamp("2025-01-02T08:59Z")).empty
-    assert ctx.pit.get_snapshot("research.eur.trades", pd.Timestamp("2025-01-02T09:00Z")).iloc[0] == 1
-    assert ctx.pit.get_snapshot("research.eur.trades", pd.Timestamp("2025-01-03T15:00Z")).iloc[0] == 2
+    series_key = "research.eur.trades"
+    first_release = pd.Timestamp("2025-01-02T09:00Z")
+    second_release = pd.Timestamp("2025-01-03T15:00Z")
+    microsecond = pd.Timedelta(microseconds=1)
+    for result in (fresh, cached):
+        assert ingest_fetch_result(ctx.pit, result, series_key_map={entity: series_key}) == 2
+        assert ctx.pit.conn.execute("SELECT count(*) FROM pit_observations").fetchone()[0] == 2
+        assert ctx.pit.get_snapshot(series_key, first_release - microsecond).empty
+        assert ctx.pit.get_snapshot(series_key, first_release).iloc[0] == 1
+        assert ctx.pit.get_snapshot(series_key, second_release - microsecond).iloc[0] == 1
+        assert ctx.pit.get_snapshot(series_key, second_release).iloc[0] == 2
     lineage = json.loads(ctx.pit.conn.execute("SELECT meta_json FROM pit_observations LIMIT 1").fetchone()[0])
     assert lineage["fetch_result"]["adapter_name"] == "first"
     assert lineage["fetch_result"]["acquisitions"][0]["cache_namespace"] == "first"

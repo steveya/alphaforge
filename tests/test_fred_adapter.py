@@ -14,10 +14,11 @@ import duckdb
 import pandas as pd
 import pytest
 
+from alphaforge import PITAccessor, ingest_fetch_result
 from alphaforge.data.adapter import SourceAdapter
 from alphaforge.data.query import Query
 from alphaforge.pit.adapters.fred import FREDALFREDAdapter
-from alphaforge.pit.exceptions import SourceFetchError
+from alphaforge.pit.exceptions import PITContractError, SourceFetchError
 from alphaforge.pit.observation import SeriesMetadata
 
 # ---------------------------------------------------------------------------
@@ -222,13 +223,23 @@ class TestFREDAdapterCache:
             entities=["GDP"],
             asof="2025-02-15",
         )
-        adapter.fetch(q)
+        fresh = adapter.fetch(q)
         initial_count = mock_req.call_count
 
         # Second fetch should use cache
-        result2 = adapter.fetch(q)
+        cached = adapter.fetch(q)
+        assert initial_count > 0
         assert mock_req.call_count == initial_count
-        assert result2.cached_at is not None
+        assert cached.cached_at is not None
+        assert fresh.result_kind == cached.result_kind == "snapshot"
+        assert fresh.snapshot_asof == cached.snapshot_asof == pd.Timestamp("2025-02-15", tz="UTC")
+        pd.testing.assert_frame_equal(fresh.data, cached.data)
+
+        with duckdb.connect() as conn:
+            pit = PITAccessor(conn)
+            with pytest.raises(PITContractError, match="release-backed revisions"):
+                ingest_fetch_result(pit, cached)
+            assert conn.execute("SELECT count(*) FROM pit_observations").fetchone()[0] == 0
 
     @patch("alphaforge.pit.adapters.fred.FREDALFREDAdapter._request_with_retry")
     def test_max_staleness_zero_bypasses_cache(self, mock_req, adapter):
