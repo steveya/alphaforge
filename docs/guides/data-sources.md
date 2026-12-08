@@ -236,8 +236,9 @@ Direct `CacheLayer.store` writes invalidate acquired frames for that dataset,
 source and namespace. Observation-table manifests summarize stored identities;
 acquired frames separately preserve full schema, dtypes and fetched interval.
 
-Local First Rate adapters have no acquisition-age timestamp and reject age
-thresholds, including positive legacy `max_staleness`. `FirstRateBarsAdapter`
+Local First Rate adapters reject age thresholds, including positive legacy
+`max_staleness`. A local materialization time does not establish vendor
+freshness. `FirstRateBarsAdapter`
 supports `refresh` to rediscover local files and clear parsed-file memoization;
 `FirstRateFuturesAdapter` reads its persisted artifacts on each fetch.
 
@@ -275,6 +276,47 @@ tracks the original fetched interval. Cache variant and namespace identify the
 configured origin, including fresh acquisitions. `cached_at=None` means no
 acquisition-cache timestamp is recorded; the result-level `cached_at` summarizes
 the oldest reused acquisition.
+
+### Acquisition manifests
+
+FRED snapshots, DTCC daily revisions, and current First Rate futures
+publications attach an `AcquisitionManifest` to each successful
+`AcquisitionMetadata.manifest`. Ezoic exposes the receipt separately through
+`fetch_with_manifest(query)` and `get_cached_manifest()`.
+
+The receipt identifies the source, dataset, and configured source, and gives
+the acquisition ID, SHA-256 digest, acquisition clock, format version, parser
+and schema versions, result kind, availability basis and precision, and units
+where known. Requested observation bounds, the requested cutoff, and actual
+row coverage are separate fields. Observed bounds and entities summarize the
+acquired payload before consumer projection. A zero-row acquisition has
+empty observed coverage. Bounds alone do not establish that there are no gaps
+within a range. A failed entity appears in `FetchResult.failures`.
+
+| Workflow | Bytes covered by the digest | Acquisition clock | Retention |
+| --- | --- | --- | --- |
+| FRED snapshot and DTCC daily revisions | The normalized Parquet bytes of the adapter result | Successful provider read in the adapter | A configured cache keeps the current matching acquisitions. Overlapping refreshes can replace them. |
+| Ezoic public export | The HTTP response body | Original successful HTTP retrieval | The configured HTTP cache holds the current response for its cache key and partition. |
+| First Rate futures | The published Parquet file for the dataset | Local materialization | The artifact directory holds the current publication. A rebuild replaces it. |
+
+An acquisition ID identifies an event. The same bytes can be acquired twice
+with the same digest and different IDs. A hit reuses the receipt and its
+original acquisition clock. That clock is distinct from the source
+availability carried by rows, and the FRED snapshot cutoff remains a UTC
+date label. Provider corrections can change the payload at the same release
+time or selected cutoff.
+
+For cached FRED or DTCC data, `CacheLayer.get_acquisition_manifest(id)` reads
+the retained receipt from the same configured namespace without calling the
+provider. For First Rate, use
+`FirstRateFuturesAdapter.get_acquisition_manifest(dataset)`. Ezoic can read
+its receipt and rebuild the coverage summary from a cached response with the
+installed parser. An absent receipt means the acquisition evidence is
+unavailable. For cache and local artifact readback, the receipt must match
+the payload bytes. Older cache rows and artifact roots remain readable. Refresh or
+rebuild them to obtain receipts. Detached receipts document evidence and
+retention, while reproducible replay requires separately retained inputs and
+their versions.
 Inspect the records when a result combines fresh and cached entities.
 
 ### Extracting a PIT series

@@ -10,7 +10,7 @@ from alphaforge.data.query import Query
 from alphaforge.data.schema import TableSchema
 
 from .finalize import empty_frame_for_schema, finalize_public_frame, frame_from_records
-from .http import CachedHttpClient
+from .http import CachedHttpClient, HttpAcquisition
 
 
 class PublicWebSourceBase:
@@ -60,6 +60,14 @@ class PublicWebSourceBase:
         self, *, url: str, source: str, artifact_name: str, **kwargs: Any
     ) -> tuple[bytes, pd.Timestamp]:
         """Read payload and availability without bypassing a custom bytes reader."""
+        payload, retrieved_at, _ = self._get_response_with_receipt(
+            url=url, source=source, artifact_name=artifact_name, **kwargs,
+        )
+        return payload, retrieved_at
+
+    def _get_response_with_receipt(
+        self, *, url: str, source: str, artifact_name: str, **kwargs: Any
+    ) -> tuple[bytes, pd.Timestamp, HttpAcquisition | None]:
         client = self._http
         read_bytes = client.get_bytes
         read_response = getattr(client, "get_response", None)
@@ -72,10 +80,11 @@ class PublicWebSourceBase:
             retrieved_at = pd.Timestamp(response.retrieved_at)
             if pd.isna(retrieved_at) or retrieved_at.tzinfo is None:
                 raise ValueError("HTTP acquisition requires a timezone-aware retrieval time")
-            return response.payload, retrieved_at.tz_convert("UTC")
+            receipt = response if isinstance(response, HttpAcquisition) else None
+            return response.payload, retrieved_at.tz_convert("UTC"), receipt
 
         payload = read_bytes(url=url, source=source, artifact_name=artifact_name, **kwargs)
-        return payload, self._now_utc()
+        return payload, self._now_utc(), None
 
     def _asof_utc(self, _query: Query) -> pd.Timestamp:
         """Conservative availability for current artifacts without release metadata."""

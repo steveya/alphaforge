@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
 import pandas as pd
 import pyarrow.parquet as pq
 
+from ..data.acquisition import AcquisitionManifest
 from ..data.adapter import SourceAdapterBase
 from ..data.contracts import (
     DatasetContract,
@@ -18,7 +20,7 @@ from ..data.contracts import (
 )
 from ..data.query import Query
 from ..data.types import AcquisitionMetadata, FetchResult
-from ._publication import read_artifacts
+from ._publication import _ACQUISITION_PATH, parquet_sha256, read_artifacts
 
 DATASET_SPECS = {
     "futures.contract_5m_sparse": {
@@ -50,7 +52,7 @@ DATASET_SPECS = {
 _DATASET_PATHS = {dataset: Path(spec["dir"]) / "data.parquet" for dataset, spec in DATASET_SPECS.items()}
 _MANIFEST_PATH = Path("manifests/entity_manifest.parquet")
 _ROLL_SCHEDULE_PATH = Path("roll_schedules/data.parquet")
-_ARTIFACT_PATHS = (*_DATASET_PATHS.values(), _ROLL_SCHEDULE_PATH, _MANIFEST_PATH)
+_ARTIFACT_PATHS = (*_DATASET_PATHS.values(), _ROLL_SCHEDULE_PATH, _MANIFEST_PATH, _ACQUISITION_PATH)
 
 _OHLCV = ["open", "high", "low", "close", "volume"]
 _BAR_COLUMNS = [
@@ -141,7 +143,12 @@ class FirstRateFuturesAdapter(SourceAdapterBase):
                 )
             data_path = self.artifact_root / _DATASET_PATHS[query.table]
             acquired = root_exists and data_path.exists() and (query.entities is None or len(query.entities) > 0)
-            df = pd.read_parquet(data_path) if acquired else pd.DataFrame()
+            df = pd.DataFrame()
+            manifest = None
+            if acquired:
+                with data_path.open("rb") as handle:
+                    df = pd.read_parquet(handle)
+                    manifest = self._read_acquisition_manifest(query.table, handle)
         if not len(df.columns):
             # Versions before the empty-artifact schema fix wrote zero columns.
             df = pd.DataFrame(columns=stored_columns)
@@ -158,8 +165,35 @@ class FirstRateFuturesAdapter(SourceAdapterBase):
             cached_at=None,
             result_kind="observations",
             requested_entities=tuple(query.entities) if query.entities is not None else None,
-            acquisitions=(AcquisitionMetadata(start=query.start, end=query.end),) if acquired else (),
+            acquisitions=(AcquisitionMetadata(
+                start=query.start, end=query.end, manifest=manifest,
+            ),) if acquired else (),
         )
+
+    def get_acquisition_manifest(self, dataset: str) -> AcquisitionManifest | None:
+        """Read the receipt for the current publication, including empty datasets."""
+        if dataset not in self.datasets:
+            raise KeyError(f"Unsupported futures dataset: {dataset}")
+        with read_artifacts(self.artifact_root, _ARTIFACT_PATHS) as root_exists:
+            data_path = self.artifact_root / _DATASET_PATHS[dataset]
+            if root_exists and data_path.is_file():
+                with data_path.open("rb") as handle:
+                    return self._read_acquisition_manifest(dataset, handle)
+        return None
+
+    def _read_acquisition_manifest(self, dataset: str, handle: BinaryIO) -> AcquisitionManifest | None:
+        path = self.artifact_root / _ACQUISITION_PATH
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            manifest = AcquisitionManifest.from_dict(data[dataset])
+        except (FileNotFoundError, AttributeError, KeyError, TypeError, ValueError):
+            return None
+        if (
+            manifest.source != self.source_name or manifest.dataset != dataset
+            or manifest.payload_sha256 != parquet_sha256(handle)
+        ):
+            return None
+        return manifest
 
     @staticmethod
     def _select_observations(df: pd.DataFrame, spec: dict[str, str], query: Query) -> pd.DataFrame:

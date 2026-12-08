@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 
-from ._publication import publish_parquet
+from ..data.acquisition import build_acquisition_manifest, configured_source_id
+from ..data.query import Query
+from ._publication import parquet_sha256, publish_parquet
 from ._text import read_bar_text
 from .adapter import (
     _DATASET_PATHS,
@@ -619,7 +623,37 @@ class FirstRateFuturesLoader:
         frames[paths["roll_schedule"]] = roll_schedule
         frames[manifest_path] = self._build_manifest(dataset_frames, paths)
 
-        publish_parquet(root, frames)
+        def acquisition_receipts(staged: Mapping[Path, Path]) -> str:
+            acquisition_time = pd.Timestamp.now(tz="UTC")
+            configuration = configured_source_id(
+                str(self.config.source_dir.resolve()),
+                str(self.config.metadata_path.resolve()) if self.config.metadata_path else "",
+                self.config.source_timezone,
+                str(self.config.bar_minutes),
+                str(self.config.roll_min_consecutive_sessions),
+            )
+            manifests = {}
+            for dataset, frame in dataset_frames.items():
+                with staged[paths[dataset]].open("rb") as handle:
+                    digest = parquet_sha256(handle)
+                spec = DATASET_SPECS[dataset]
+                manifests[dataset] = build_acquisition_manifest(
+                    frame,
+                    source="first_rate_futures",
+                    query=Query(dataset, []),
+                    configuration=configuration,
+                    acquired_at=acquisition_time,
+                    payload_sha256=digest,
+                    payload_kind="published_parquet",
+                    parser_version="first-rate-futures:1",
+                    result_kind="observations",
+                    retention="current_publication",
+                    obs_col=spec["time_col"],
+                    entity_col=spec["entity_col"],
+                ).to_dict()
+            return json.dumps(manifests, sort_keys=True)
+
+        publish_parquet(root, frames, acquisition_receipts=acquisition_receipts)
         return paths, manifest_path
 
     @staticmethod

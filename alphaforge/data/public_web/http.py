@@ -79,7 +79,6 @@ class CachedHttpClient:
         else:
             source_dir = self.cache_dir / source
         source_dir = source_dir / ".responses-v1"
-        source_dir.mkdir(parents=True, exist_ok=True)
         safe_name = artifact_name.replace(os.sep, "_")
         return source_dir / f"{cache_key}_{safe_name}"
 
@@ -138,6 +137,15 @@ class CachedHttpClient:
         self._write_cache_file(path, response)
         return response
 
+    def get_cached_response(
+        self, *, url: str, source: str, artifact_name: str,
+        params: Optional[Mapping[str, str]] = None,
+    ) -> HttpAcquisition | None:
+        """Read a verified cached GET response without downloading it."""
+        return self._read_cache_file(
+            self._cache_path(url=url, source=source, artifact_name=artifact_name, params=params)
+        )
+
     # Preserve the built-in readers so source adapters can recognize overrides.
     _default_get_bytes = get_bytes
     _default_get_response = get_response
@@ -174,6 +182,7 @@ class CachedHttpClient:
             "acquisition_id": response.acquisition_id,
         }
         # Readers see the old or new complete entry through a single file open.
+        path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
             try:
