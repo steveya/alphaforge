@@ -1,0 +1,170 @@
+# PIT availability and version identity
+
+This is the 1.0 design contract for versioned inputs. Alphaforge 0.1 already
+implements availability cutoffs, acquisition receipts, and mutable PIT
+upserts. Recorded-version pins and their resolver are follow-on
+implementation. The golden scenarios below specify what those pins must
+preserve.
+
+## Time and identity
+
+| Concept | What it identifies |
+| --- | --- |
+| Observation | An event instant, an exchange session label, or the reference period the value describes. A reference period may have an explicit observation-date anchor. |
+| Provider availability | The release instant or date evidenced by the provider. Preserve the raw value, basis, and precision, including when the release is unknown. |
+| Effective availability | The instant at which the row becomes eligible under the declared policy. This is the stored `asof_utc` for durable PIT revisions. |
+| Acquisition | A successful fetch, decode, or publication at a named payload boundary. Record its acquisition ID, clock, content digest, and actual coverage. |
+| Recorded store version | One committed state of a store lineage, with its accepted rows, lineage and acquisition references. It establishes which versions of values the reader can see. |
+| Decision cutoff | The inclusive availability bound applied to the selected state. Different states can give different answers at the same cutoff. |
+
+Use the existing manifest v1 identity `(source, dataset, configured_source_id)`
+to scope a provider dataset. Within that scope, preserve the upstream entity
+and measure identity. A durable `series_key` mapping must distinguish scopes
+and series that would otherwise collide. A runtime adapter registration
+alias and cache namespace are useful routing and provenance fields. The
+configured dataset identity travels with the data across registrations.
+
+The acquisition ID identifies the event. The digest identifies the exact
+bytes at the declared boundary, such as HTTP response bytes or normalized
+Parquet. Two acquisitions can have equal digests, coverage, or clocks and
+still have different IDs. Cache hits for one acquisition reuse its receipt.
+Record the parser and schema versions and the requested and observed
+coverage. Replaying a request requires evidence of the selected slice,
+including empty results and any known gaps. Observed extrema alone leave
+coverage between them unspecified. [Acquisition manifests](data-sources.md#acquisition-manifests).
+
+## Availability and observation kinds
+
+- For timestamp precision, compare the timezone-aware release instant in
+  UTC. Durable PIT writes require observation and release instants
+  representable in microseconds. A row is eligible at the exact instant.
+- For a declared UTC release date, preserve the original label. The
+  existing explicit `date_availability="next_day"` policy makes complete
+  release-backed revisions eligible at the following UTC midnight.
+  Without that policy, ingestion rejects date-only revisions. A
+  selected date-precision snapshot represents its requested UTC date
+  and remains a snapshot when consumed or pinned.
+- Keep unknown release availability explicit. An HTTP retrieval time
+  describes when that acquisition observed its payload. A view may use a
+  declared retrieval-based policy, with that basis preserved. Strict
+  provider-release ingestion requires complete release-backed revisions.
+- Interpret observation keys by their declared kind. A session label is a
+  local calendar date plus calendar identity. A reference period retains
+  frequency and period identity, with an explicit anchor when stored as
+  an observation date. An event or exchange close is a timezone-aware
+  instant. A printed midnight may be any of these representations.
+  Capture the calendar and anchor policy with any pinned transformation.
+
+Versioned ingestion must reject an ambiguous projection when distinct
+observation or provider release identities would occupy the same durable
+key. For example, a release-date label after applying `next_day` can
+coincide with an exact provider release instant. Resolve the identities
+explicitly before projecting them onto the same `series_key` and
+`asof_utc`. This requirement does not change the 0.1 ingestion path.
+
+## What a cutoff and pin select
+
+1. Resolve the exact recorded version in its store lineage. A version is
+   assigned to a successful commit and never reused. Commit order is
+   defined within that lineage. A copy can preserve the original version
+   identities when it preserves their contents. Divergent histories need
+   distinct identities. Readers see one committed state throughout the
+   read, including its row-to-acquisition provenance.
+2. Resolve the pinned input slice and its policies. A store-version pin
+   selects a verified retained state, including its recorded coverage and
+   provenance. An acquisition pin additionally requires the exact receipt,
+   digest boundary, and verifiable retained payload or normalized artifact.
+   An acquisition ID selects its own event even if another acquisition has
+   identical bytes. Record the applicable parser, schema, availability, and
+   calendar policies. Store version and acquisition pins supplied together
+   must agree on the selected rows and provenance.
+3. For each observation in scope, select the eligible revision with the
+   latest effective availability at or before the decision cutoff, subject
+   to the source and view policy. Rank provider availability inside the
+   recorded state. A late acquisition of an older release fills an earlier
+   historical interval without overtaking a later eligible release.
+
+An unpinned current-state PIT query applies the availability cutoff to
+currently retained values. A historical decision cutoff does not establish
+which acquisition or store version the caller had seen at the time. Record
+that version when making a decision that must be reproducible. Resolution
+of a missing pin must fail before using an alternative version or making
+a provider request.
+
+### Corrections and retries
+
+Alphaforge 0.1 upserts at `(series_key, obs_date, asof_utc)`. A same-release
+correction replaces that row's value and lineage, so an unpinned query can
+change at the original cutoff. In the versioned design, the selected commit
+determines which accepted correction occupies that release in the view.
+Keep the selected acquisition and supersession evidence. Resolve conflicting
+variants explicitly under an ingestion policy before committing. The
+availability instant remains the original release. Acquisition clocks and
+content hashes do not establish provider supersession order.
+
+Retrying the same accepted acquisition ID with matching evidence is
+idempotent. A conflicting identity or digest must fail. Acquiring the same
+bytes under a new receipt can change recorded provenance without changing
+the selected value. A future checkpoint advances only with its accepted
+rows, acquisition references, and committed store version. A rollback
+publishes neither the state nor its checkpoint.
+
+## First recoverable version of a legacy store
+
+At adoption, take a consistent snapshot of the currently retained committed
+state and preserve it as the initial version. Capture visible rows, lineage,
+coverage, schema and policy, and verify the frozen snapshot before
+advertising a baseline pin. Preserve missing provenance as unknown. A legacy
+store with overwritten rows can start at this baseline. A store-version pin
+can reproduce its recorded rows and clocks with those provenance gaps.
+An acquisition-backed replay requires its own evidence. Earlier overwritten
+values can be reconstructed only from independently retained evidence. If a
+required prior version lacks that evidence, fail the historical replay
+explicitly. The baseline selects what the store retained at adoption,
+including any retroactive corrections.
+
+## Golden scenarios
+
+For one observation on January 1, 2025, use these timestamped releases.
+Times are UTC at 12:00. Source versions are accepted in this order.
+
+| Accepted event | Provider release | Value |
+| --- | --- | --- |
+| Original acquisition | January 4 | 100 |
+| Distinct acquisition of identical bytes | January 4 | 100 |
+| Later provider release | January 6 | 110 |
+| Late acquisition of an earlier release | January 3 | 90 |
+| Same-release correction | January 4 | 105 |
+| Same-release correction after baseline adoption | January 4 | 107 |
+
+At the January 4 boundary the original version returns 100. After the older
+release arrives, the instant immediately before January 4 at 12:00 returns
+90. A legacy baseline frozen after the first correction returns 105 at the
+January 4 boundary. The current store after the second correction returns
+107 there. Both return 110 at the January 6 boundary. An old version
+containing 100 requires evidence retained separately from the adopted
+baseline.
+
+A synthetic Pacific-time session dated January 2, 2025 closes at
+January 3, 00:00 UTC. Its exact close is eligible at that instant. An
+unrelated provider release labeled January 3 becomes eligible on January 4
+at 00:00 UTC under `next_day`. An export retrieved at the close without
+release evidence is ineligible for the strict provider-release view.
+
+The golden tests exercise these availability rules and the current mutable
+upsert. They use copies of closed DuckDB files to show the expected answers
+for frozen states. The copies serve as test fixtures for the future resolver.
+
+## Downstream contract
+
+The bounded return panel's `snapshot` identifies the reader's source
+version. The reader must verify that identifier and bound the physical
+read. Preserve the panel's observed or research-convention availability
+basis. Research-convention timing cannot establish provider availability.
+[Bounded return panels](return-panel.md).
+
+ALFRED acquisition preserves date precision and reports delivered coverage.
+Pinned dataset replay resolves an exact recorded state and its inputs,
+policies and fitted transform state. Checkpointing commits with the
+accepted acquisition state. Batched cutoff queries share the recorded
+version and policies and apply the same selection at each cutoff.
