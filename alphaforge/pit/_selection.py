@@ -8,6 +8,7 @@ from typing import Literal
 import pandas as pd
 
 from .exceptions import PITContractError
+from .models import SnapshotSeriesSpec
 
 ObservationSelection = Literal["all", "latest_observation"]
 NormalizedReleasePolicy = tuple[str, int | pd.Timedelta | None]
@@ -25,6 +26,50 @@ class PITCutoff:
         if pd.isna(at) or at.tzinfo is None:
             raise PITContractError("PIT cutoff must be a valid timezone-aware timestamp.")
         object.__setattr__(self, "at", at.tz_convert("UTC"))
+
+
+@dataclass(frozen=True)
+class PITObservationBounds:
+    """Inclusive endpoints on the stored observation axis."""
+
+    start: pd.Timestamp
+    end: pd.Timestamp
+
+    def __post_init__(self) -> None:
+        for name in ("start", "end"):
+            value = pd.Timestamp(getattr(self, name))
+            if pd.isna(value) or value.tzinfo is None:
+                raise PITContractError("Observation bounds require timezone-aware timestamps.")
+            object.__setattr__(self, name, value.tz_convert("UTC"))
+        if self.start > self.end:
+            raise PITContractError("Observation bounds are reversed.")
+
+
+@dataclass(frozen=True, kw_only=True)
+class PITSelectionRequest:
+    """One bounded series and cutoff, identified by the caller."""
+
+    request_id: str
+    series: SnapshotSeriesSpec
+    cutoff: PITCutoff
+    observation_bounds: PITObservationBounds | None = None
+    observations: ObservationSelection = "all"
+
+
+@dataclass(frozen=True)
+class PITSelectionResult:
+    """Long selected rows, one summary per request, and optional verified pin."""
+
+    rows: pd.DataFrame
+    requests: pd.DataFrame
+    pit_pin: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedSelection:
+    request: PITSelectionRequest
+    bounds: PITObservationBounds
+    policy: NormalizedReleasePolicy
 
 
 @dataclass(frozen=True)

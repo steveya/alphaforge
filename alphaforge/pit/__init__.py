@@ -1,3 +1,4 @@
+from ._selection import PITCutoff, PITObservationBounds, PITSelectionRequest, PITSelectionResult
 from .accessor import PITAccessor, ensure_pit_table
 from .adapters import PITAdapter
 from .alignment import align_pit_snapshot
@@ -168,6 +169,10 @@ __all__ = [
     "revision_event_stream",
     "revision_stability",
     "revision_volatility",
+    "PITCutoff",
+    "PITObservationBounds",
+    "PITSelectionRequest",
+    "PITSelectionResult",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",

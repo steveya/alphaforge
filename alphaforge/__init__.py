@@ -61,6 +61,7 @@ from .futures import (
     build_first_rate_futures_context,
     load_first_rate_futures_metadata,
 )
+from .pit._selection import PITCutoff, PITObservationBounds, PITSelectionRequest, PITSelectionResult
 from .pit.accessor import PITAccessor
 from .pit.alignment import align_pit_snapshot
 from .pit.contract import PIT_CONTRACT_VERSION, PITContractVersion, get_pit_contract_version
@@ -291,6 +292,10 @@ __all__ = [
     "revision_event_stream",
     "revision_stability",
     "revision_volatility",
+    "PITCutoff",
+    "PITObservationBounds",
+    "PITSelectionRequest",
+    "PITSelectionResult",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",

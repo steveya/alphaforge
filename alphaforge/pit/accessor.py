@@ -9,7 +9,7 @@ import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
@@ -30,9 +30,14 @@ from ._selection import (
     NormalizedReleasePolicy,
     ObservationSelection,
     PITCutoff,
+    PITObservationBounds,
+    PITSelectionRequest,
+    PITSelectionResult,
     ReleaseSelection,
+    ResolvedSelection,
     select_release_rows,
 )
+from ._selection_sql import duckdb_timestamp, read_selection_batch
 from .exceptions import (
     PITCausalityError,
     PITContractError,
@@ -227,19 +232,13 @@ def _run_storage_parameters(
     }
 
 
-def _duckdb_timestamp(value: pd.Timestamp, *, round_up: bool = False) -> datetime:
-    """Bind a UTC-naive timestamp on DuckDB's microsecond grid."""
-    floor = value.to_pydatetime(warn=False)
-    return floor + timedelta(microseconds=1) if round_up and value.nanosecond else floor
-
-
 def _inclusive_lower_bound(value: pd.Timestamp | None) -> datetime | None:
     # Binding a pandas Timestamp through DuckDB drops sub-microsecond digits.
     # For a >= predicate, advance to the first representable stored timestamp.
     if value is None:
         return None
     normalized = to_utc_naive(value)
-    return normalized if pd.isna(normalized) else _duckdb_timestamp(normalized, round_up=True)
+    return normalized if pd.isna(normalized) else duckdb_timestamp(normalized, round_up=True)
 
 
 @contextmanager
@@ -784,6 +783,44 @@ class PITAccessor:
                     ingested_utc=excluded.ingested_utc;
                 """
             )
+
+    def select_slices(self, requests: Sequence[PITSelectionRequest]) -> PITSelectionResult:
+        """Read bounded PIT requests from a single committed store view."""
+        return read_selection_batch(self.conn, self._resolve_selection_requests(requests))
+
+    @classmethod
+    def _resolve_selection_requests(
+        cls, requests: Sequence[PITSelectionRequest],
+    ) -> tuple[ResolvedSelection, ...]:
+        resolved = []
+        ids = set()
+        for request in requests:
+            if not isinstance(request, PITSelectionRequest) or not isinstance(request.series, SnapshotSeriesSpec):
+                raise PITContractError("Batch selection requires PITSelectionRequest and SnapshotSeriesSpec values.")
+            if not isinstance(request.request_id, str) or not request.request_id.strip() or request.request_id in ids:
+                raise PITContractError("PIT selection requires unique, nonempty request IDs.")
+            ids.add(request.request_id)
+            if not isinstance(request.series.series_key, str) or not request.series.series_key.strip():
+                raise PITContractError("PIT selection requires a nonempty series key.")
+            if not isinstance(request.cutoff, PITCutoff) or request.observations not in {"all", "latest_observation"}:
+                raise PITContractError("PIT selection requires a cutoff and a supported observation mode.")
+
+            spec = request.series
+            bounds = request.observation_bounds
+            has_references = spec.start_ref is not None or spec.end_ref is not None
+            if has_references and bounds is not None:
+                raise PITContractError("Specify either instant bounds or reference bounds.")
+            if bounds is None:
+                if spec.start_ref is None or spec.end_ref is None:
+                    raise PITContractError("PIT selection requires both observation bounds.")
+                start, end = cls._snapshot_bounds_from_spec(spec)
+                assert start is not None and end is not None
+                bounds = PITObservationBounds(start, end)
+            elif not isinstance(bounds, PITObservationBounds):
+                raise PITContractError("Instant bounds must be a PITObservationBounds value.")
+            policy = normalize_release_selection_policy(spec.release_policy)
+            resolved.append(ResolvedSelection(request, bounds, policy))
+        return tuple(resolved)
 
     def get_snapshot(
         self,
@@ -1426,7 +1463,7 @@ class PITAccessor:
         # A strict comparison against the ceiling includes every stored instant
         # below an off-grid cutoff and excludes a release exactly at the cutoff.
         comparison = "<" if exclusive else "<="
-        bound = _duckdb_timestamp(to_utc_naive(cutoff.at), round_up=exclusive)
+        bound = duckdb_timestamp(to_utc_naive(cutoff.at), round_up=exclusive)
         filters = ["series_key = ?", f"asof_utc {comparison} ?"]
         params: list[object] = [series_key, bound]
         if start is not None:
@@ -1481,8 +1518,9 @@ class PITAccessor:
             }
         )
 
+    @classmethod
     def _snapshot_bounds_from_spec(
-        self,
+        cls,
         spec: SnapshotSeriesSpec,
     ) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
         anchor = normalize_obs_date_anchor(spec.obs_date_anchor)
@@ -1491,7 +1529,7 @@ class PITAccessor:
         def _resolve(ref_value: object | None) -> pd.Timestamp | None:
             if ref_value is None:
                 return None
-            return self._resolve_ref_period(
+            return cls._resolve_ref_period(
                 ref_value,
                 freq=freq,
                 obs_date_anchor=anchor,
