@@ -396,6 +396,56 @@ selected one-series snapshot. The result keeps the supplied snapshot cutoff,
 selected observation and release timestamps, and explicit missing rows.
 See [revision analytics and staleness helpers](pit.md#revision-analytics-and-staleness-helpers).
 
+## Bounded slice batches
+
+`PITAccessor.select_slices(requests)` reads one committed view in the caller's
+catalog and schema. A temporary table shadowing the PIT table is rejected.
+With DuckDB 2, finish reading outstanding results on the connection before
+batch selection or pin capture. Both methods raise `PITContractError` if
+DuckDB prevents reading the caller's settings, leaving pending rows available.
+Use `DatasetReplayStore.select_slices(pin, requests)` to read the verified frozen
+scope of a retained pin. The batch can repeat or reorder cutoffs. Each request
+ID must be unique. A request supplies an inclusive `PITObservationBounds`
+interval, or a `SnapshotSeriesSpec` with both reference bounds and its
+observation anchor.
+
+```python
+from alphaforge import PITCutoff, PITObservationBounds, PITSelectionRequest, SnapshotSeriesSpec
+
+request = PITSelectionRequest(
+    request_id="formation-1",
+    series=SnapshotSeriesSpec("score.EUR"),
+    cutoff=PITCutoff(cutoff, boundary="exclusive"),
+    observation_bounds=PITObservationBounds(cutoff - max_age, cutoff),
+    observations="latest_observation",
+)
+result = pit.select_slices([request])
+```
+
+Cutoffs and instant bounds require timezone-aware timestamps in UTC years
+1 through 9999. An exclusive cutoff hides a
+release available exactly at that instant. Sub-microsecond bounds are
+compared on DuckDB's microsecond storage grid while the returned request
+retains the original cutoff. Stored clocks use UTC microsecond timestamps.
+Requested clocks retain their original precision, including when wide dates
+and nanosecond cutoffs require a pandas object column. A newest-observation request first chooses the
+newest observation with an eligible release, then applies its release policy.
+
+`result.rows` is ordered by request and source observation. Each row retains
+the requested cutoff and boundary, source observation, effective release,
+raw release time, revision ID, value, source, and stored lineage JSON. An
+explicit missing release remains a row. Lineage JSON can include acquisition
+receipts when the store recorded them.
+
+`result.requests` has one row per request, including empty ones. It reports
+normalized bounds, count, and `matched`, `no_match`, or `rank_unavailable`.
+An exact or newest observation with eligible events below the requested rank
+reports `rank_unavailable`. Newest requests also report their candidate
+observation. On replay, `result.pit_pin` identifies the verified frozen
+scope. `coverage` describes that scope or reports `unknown` for live reads.
+A pin verifies retained data, including gaps. Provider coverage requires its
+own evidence.
+
 ## PIT contract versioning
 
 Use `alphaforge.__version__` to record the installed `steveya-alphaforge`

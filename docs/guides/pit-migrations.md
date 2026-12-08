@@ -12,6 +12,18 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Bounded slice batches
+
+`select_slices` adds a bounded batch reader for repeated decision cutoffs.
+Existing series readers remain available. When migrating a loop, assign
+one request ID per intended series and decision, preserve exact cutoff and
+observation bounds, and compare source identities as well as selected values.
+The replay store checks every request against the pin's recorded scope.
+Pin capture now uses the caller's catalog and schema search path. Check and
+recapture pins made with a nondefault search path by older releases.
+On DuckDB 2, finish reading pending results on the caller's connection before
+starting a batch selection or pin capture.
+
 ### Staleness and source identity
 
 `forward_fill_with_staleness` now uses off-grid observations and computes

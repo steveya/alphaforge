@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 from uuid import uuid4
 
 import duckdb
@@ -21,6 +21,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ..features.realization import FitState
+from ..pit._selection import PITSelectionRequest, PITSelectionResult
+from ..pit._selection_sql import committed_pit_reader, duckdb_timestamp, read_selection_batch
 from ..pit.accessor import _PIT_TABLE, PITAccessor
 
 
@@ -32,7 +34,10 @@ def _utc(value: object) -> pd.Timestamp:
     timestamp = pd.Timestamp(value)
     if pd.isna(timestamp) or timestamp.tzinfo is None:
         raise ReplayError("Replay bounds and cutoffs require timezone-aware timestamps")
-    return timestamp.tz_convert("UTC")
+    timestamp = timestamp.tz_convert("UTC")
+    if not 1 <= timestamp.year <= 9999:
+        raise ReplayError("Replay timestamps must be in UTC years 1 through 9999.")
+    return timestamp
 
 
 @dataclass(frozen=True)
@@ -64,8 +69,8 @@ class PITReplayBounds:
     def _sql_parameters(self) -> list[Any]:
         # DuckDB stores PIT instants at microsecond precision.
         return [
-            list(self.series_keys), self.start.tz_localize(None).ceil("us"),
-            self.end.tz_localize(None).floor("us"), self.through.tz_localize(None).floor("us"),
+            list(self.series_keys), duckdb_timestamp(self.start.tz_localize(None), round_up=True),
+            duckdb_timestamp(self.end.tz_localize(None)), duckdb_timestamp(self.through.tz_localize(None)),
         ]
 
     def _json(self) -> dict[str, Any]:
@@ -274,8 +279,7 @@ class DatasetReplayStore:
 
     def capture_pit(self, pit: PITAccessor, bounds: PITReplayBounds) -> str:
         """Freeze one committed, bounded row state with its original PIT lineage."""
-        # A separate cursor reads committed state even if the caller is in a transaction.
-        with pit.conn.cursor() as reader:
+        with committed_pit_reader(pit.conn) as reader:
             rows = reader.sql(
                 f"SELECT {_PIT_COLUMNS} FROM {_PIT_TABLE} WHERE {_PIT_BOUNDS}"
                 " ORDER BY series_key, obs_date, asof_utc",
@@ -300,6 +304,20 @@ class DatasetReplayStore:
         _, rows = self._read_pit(pin)
         with _fresh_pit(rows) as pit:
             yield pit
+
+    def select_slices(self, pin: str, requests: Sequence[PITSelectionRequest]) -> PITSelectionResult:
+        """Select within one verified frozen PIT scope and return its identity."""
+        resolved = PITAccessor._resolve_selection_requests(requests)
+        bounds, rows = self._read_pit(pin)
+        for item in resolved:
+            request = item.request
+            requested = PITReplayBounds(
+                (request.series.series_key,), item.bounds.start, item.bounds.end, request.cutoff.at,
+            )
+            if not bounds._contains(requested):
+                raise ReplayError(f"PIT selection request {request.request_id!r} exceeds pin coverage")
+        with _fresh_pit(rows) as pit:
+            return read_selection_batch(pit.conn, resolved, pin=pin)
 
     @staticmethod
     def _check_scope(bounds: PITReplayBounds, spec: ReplaySpec) -> None:
