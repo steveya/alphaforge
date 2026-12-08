@@ -2,9 +2,9 @@
 
 This is the 1.0 design contract for versioned inputs. Alphaforge 0.1 already
 implements availability cutoffs, acquisition receipts, and mutable PIT
-upserts. Recorded-version pins and their resolver are follow-on
-implementation. The golden scenarios below specify what those pins must
-preserve.
+upserts. Bounded recorded row snapshots and fitted state can now be retained
+and resolved by [pinned dataset replay](pit-dataset-replay.md). The golden
+scenarios below specify the wider versioning contract.
 
 ## Time and identity
 

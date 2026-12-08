@@ -4,6 +4,7 @@ This page mirrors release notes from [`CHANGELOG.md`](https://github.com/steveya
 
 ## Unreleased
 
+- Added offline dataset replay from a pinned bounded PIT version, recipe and fitted state. [Pinned PIT dataset replay](guides/pit-dataset-replay.md).
 - Added bounded, date-precision ALFRED revision histories through `macro.alfred.revisions`. FRED selected snapshots remain available through `macro.fred`. [Data sources guide](guides/data-sources.md#bounded-alfred-revisions).
 
 ## 0.1.0

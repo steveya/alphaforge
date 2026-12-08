@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pandas as pd
 
@@ -62,6 +64,11 @@ def test_materialize_persist_and_cache(dummy_ctx):
     assert f1.X.equals(f2.X)
 
 
+class MeanFitState(FitState):
+    def __init__(self, mean):
+        super().__init__("fixed-caller-id", {"mean": mean})
+
+
 class FittedMeanTemplate(CallCountingTemplate):
     name = "fitted_mean"
 
@@ -72,7 +79,7 @@ class FittedMeanTemplate(CallCountingTemplate):
             (dates >= fit_slice.start) & (dates <= fit_slice.end)
             & frame["entity_id"].isin(fit_slice.entities)
         ]
-        return FitState(str(fit_slice.end), {"mean": selected["close"].mean()})
+        return MeanFitState(selected["close"].mean())
 
     def transform(self, ctx, params, slice, state):
         self.calls += 1
@@ -107,9 +114,18 @@ def test_materialization_cache_separates_training_slices(dummy_ctx):
     assert first.X.iloc[0, 0] != second.X.iloc[0, 0]
     pd.testing.assert_frame_equal(first.X, again.X)
     assert first.meta["realization_id"] != second.meta["realization_id"]
+    state_ids = set()
     for result, fit_slice in zip([first, second], fit_slices):
         assert result.meta["fit_slice"] == fit_slice.__dict__
         assert lineage.nodes[result.meta["realization_id"]]["fit_slice"] == fit_slice.__dict__
+        state_id = result.meta["fit_state_id"]
+        assert state_id in lineage.nodes
+        saved = pickle.loads(ctx.store.get_state(state_id))
+        assert isinstance(saved, MeanFitState)
+        assert saved.state_id == "fixed-caller-id"
+        assert saved.meta["mean"] == result.X.iloc[0, 0]
+        state_ids.add(state_id)
+    assert len(state_ids) == 2
 
 
 def test_default_fit_does_not_reuse_legacy_frame_with_unknown_training_slice(dummy_ctx):
