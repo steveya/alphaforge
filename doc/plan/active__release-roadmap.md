@@ -6,7 +6,9 @@ The release sequence builds on the [merged loader and PIT hardening](https://git
 
 Bounded ALFRED revision acquisition and the opt-in nowcast benchmark path landed. [Alphaforge PR #34](https://github.com/steveya/alphaforge/pull/34), [nowcast-data PR #24](https://github.com/steveya/nowcast-data/pull/24).
 
-The next 1.0 ticket builds dataset replay from pinned inputs and immutable transformation state. [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation).
+Pinned PIT dataset replay landed. A fresh offline store reproduced the synthetic nowcast input and fitted state after a same-release correction. [Alphaforge PR #36](https://github.com/steveya/alphaforge/pull/36).
+
+The next 1.0 ticket verifies pinned replay through the installed release candidate and checks downstream compatibility. [ALP-55](https://linear.app/quant-macro/issue/ALP-55/release-10-verify-downstream-pinned-replay-and-compatibility-migration).
 
 The distribution rename and downstream migration landed, with two consumers pinned to the verified pre-rename commit. [Alphaforge PR #24](https://github.com/steveya/alphaforge/pull/24).
 
@@ -35,7 +37,7 @@ Release parent [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-r
 | --- | --- | --- | --- | --- |
 | 1 | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) | PIT data model: specify source availability and acquired-version identity | Done | — |
 | 2 | [ALP-53](https://linear.app/quant-macro/issue/ALP-53/alfred-revisions-expose-verified-vintage-histories-through) | ALFRED revisions: expose verified vintage histories through SourceAdapter | Done | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) |
-| 3 | [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation) | Dataset replay: build from pinned inputs and immutable transformation state | Backlog | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) |
+| 3 | [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation) | Dataset replay: build from pinned inputs and immutable transformation state | Done | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) |
 | 4 | [ALP-55](https://linear.app/quant-macro/issue/ALP-55/release-10-verify-downstream-pinned-replay-and-compatibility-migration) | Release 1.0: verify downstream pinned replay and compatibility migration | Backlog | [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation), [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel), [ALP-53](https://linear.app/quant-macro/issue/ALP-53/alfred-revisions-expose-verified-vintage-histories-through) |
 
 Close [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-reproduce-published-research-from-pinned-data-and) when the installed release candidate can rebuild a bounded `nowcast-data` benchmark result in a fresh offline store after a same-release correction, and a new unpinned build sees the correction. Name the inputs, cutoffs and comparison before running the gate. Audit ALP-23 through ALP-27 against verified consumer usage, including `volatility-forecast`, before removing a shim.
