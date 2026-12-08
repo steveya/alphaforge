@@ -94,3 +94,57 @@ def test_empty_snapshot_keeps_cutoff_and_no_prior_status():
     assert aligned["alignment_status"].tolist() == ["no_prior"]
     assert aligned["snapshot_asof_utc"].tolist() == [_at(2)]
     assert aligned["source_obs_date"].isna().all() and aligned["source_asof_utc"].isna().all()
+
+
+def test_alignment_keeps_large_integer_source_payload_and_identity_exact():
+    score = 2**62 + 1
+    revision_id = 2**63 + 1
+    rows = pd.DataFrame({
+        "obs_date": [_at(2)], "source_asof_utc": [_at(2)],
+        "value": pd.Series([score], dtype="int64"),
+        "revision_id": pd.Series([revision_id], dtype="uint64"),
+    })
+    aligned = align_pit_snapshot(
+        rows, pd.DatetimeIndex([_at(1), _at(2), _at(3)]),
+        snapshot_asof=_at(2), max_staleness=pd.Timedelta(0),
+    )
+    assert aligned["value"].dropna().tolist() == [score]
+    assert aligned["source_value"].dropna().tolist() == [score, score]
+    assert aligned["revision_id"].dropna().tolist() == [revision_id, revision_id]
+
+
+def test_alignment_uses_raw_observation_when_display_date_is_present():
+    rows = pd.DataFrame({
+        "obs_date": [_at(8)], "source_obs_date": [_at(2)],
+        "source_asof_utc": [_at(3)], "value": [8.0],
+    })
+    aligned = align_pit_snapshot(
+        rows, pd.DatetimeIndex([_at(4)]), snapshot_asof=_at(10), max_staleness=pd.Timedelta(days=2),
+    ).iloc[0]
+    assert aligned["value"] == 8.0
+    assert aligned["obs_date"] == _at(8) and aligned["source_obs_date"] == _at(2)
+
+
+def test_alignment_computes_exact_age_beyond_nanosecond_timedelta_range():
+    observation = pd.Timestamp("1800-01-01", tz="UTC")
+    target = pd.Timestamp("2200-01-01", tz="UTC")
+    rows = pd.DataFrame({
+        "obs_date": [observation], "source_asof_utc": [observation], "value": [1.0],
+    })
+    aligned = align_pit_snapshot(
+        rows, pd.DatetimeIndex([target]), snapshot_asof=target, max_staleness=pd.Timedelta(days=1),
+    ).iloc[0]
+    assert aligned["alignment_status"] == "stale"
+    assert aligned["age"].days == 146097
+
+
+def test_release_freshness_never_falls_back_to_an_older_observation():
+    rows = pd.DataFrame({
+        "obs_date": [_at(2), _at(6)], "source_asof_utc": [_at(8), _at(6)], "value": [2.0, 6.0],
+    })
+    aligned = align_pit_snapshot(
+        rows, pd.DatetimeIndex([_at(9)]), snapshot_asof=_at(9),
+        max_staleness=pd.Timedelta(days=2), freshness_clock="release",
+    ).iloc[0]
+    assert aligned["alignment_status"] == "stale" and pd.isna(aligned["value"])
+    assert aligned["source_obs_date"] == _at(6) and aligned["source_value"] == 6.0

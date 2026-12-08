@@ -617,6 +617,8 @@ lineage. Pass a single series from `get_snapshot_multi`, its actual
 selects the latest source observation at or before each target and retains
 the complete selected row, including any extra lineage columns. It exposes
 the original payload in `source_value` and masks a stale `value`.
+When the input provides `source_obs_date` separately from a display date,
+alignment uses the source date. Otherwise it uses `obs_date`.
 
 The freshness clock defaults to `observation`. Choose `release` to measure
 age from `source_asof_utc`. Both clocks measure age at the target date, and a

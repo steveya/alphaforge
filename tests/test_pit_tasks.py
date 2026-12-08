@@ -124,3 +124,14 @@ def test_staleness_carries_off_grid_value_and_its_own_source_date():
     assert aligned["value"].dropna().tolist() == [5.0, 5.0]
     assert aligned["source_obs_date"].dropna().tolist() == [dates[0]] * 3
     assert aligned["is_stale"].tolist() == [False, False, False, True]
+
+
+def test_staleness_reports_positive_age_days_for_wide_exact_intervals():
+    start = pd.Timestamp("1800-01-01T00:00:00.000000223Z")
+    end = pd.Timestamp("2200-01-01T00:00:00.000000223Z")
+    result = forward_fill_with_staleness(
+        pd.Series([1.0], index=[start]), target_index=pd.DatetimeIndex([end]),
+        max_staleness=pd.Timedelta(days=1),
+    ).iloc[0]
+    assert result["age"].days == result["age_days"] == 146097
+    assert result["is_stale"]
