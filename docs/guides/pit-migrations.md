@@ -12,6 +12,14 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Distribution upgrade
+
+- Create a fresh environment for the `steveya-alphaforge` distribution and
+  its migrated consumers. Continue importing PIT APIs from `alphaforge`.
+  Record the installed version with `alphaforge.__version__` and the PIT
+  contract version with `get_pit_contract_version()`.
+  See the [installation guide](../getting-started/installation.md).
+
 ### Unreleased derived publication
 
 - Give each local store one active writer. Separate workers can use separate

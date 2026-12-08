@@ -9,10 +9,11 @@ Full documentation: <https://alphaforge.readthedocs.io/en/latest/>
 
 ## Installation
 
-With Python 3.10+ and Git, install the verified revision from this repository.
+With Python 3.10+ and Git, install the verified `steveya-alphaforge` distribution
+from this repository. Python code imports `alphaforge`.
 
 ```bash
-python -m pip install "git+https://github.com/steveya/alphaforge.git@c49beba01b9f74ab2ddeb4495a6bdaaf3bb7a12e"
+python -m pip install "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@114554e60372da9cedf63767a14661afff3e1aa2"
 ```
 
 For development:

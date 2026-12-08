@@ -1,27 +1,42 @@
-name: Release
+name: Release artifacts
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  candidate:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Build
+      - name: Build and check distributions
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --upgrade build twine
           python -m build
-      - name: Publish
-        uses: pypa/gh-action-pypi-publish@release/v1
+          python -m twine check dist/*.whl dist/*.tar.gz
+      - name: Verify installed wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv candidate
+          candidate/bin/python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          candidate/bin/python -m pip check
+          candidate/bin/python -I "$GITHUB_WORKSPACE/scripts/check_distribution.py"
+      - name: Record artifact provenance
+        run: |
+          git rev-parse HEAD > dist/SOURCE_COMMIT
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: steveya-alphaforge-dist
+          path: dist/
+          if-no-files-found: error

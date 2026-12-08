@@ -4,6 +4,8 @@ This page mirrors release notes from [`CHANGELOG.md`](https://github.com/steveya
 
 ## Unreleased
 
+- Renamed the Python distribution to `steveya-alphaforge`. Applications continue to use `import alphaforge`. The installation guide covers the transition to first-party GitHub release artifacts.
+
 - Documented a verified, commit-pinned GitHub installation and removed links to the unrelated PyPI distribution.
 - Preserved original availability timestamps across public-web HTTP cache hits. Cached bytes and retrieval metadata now publish together, and unverifiable legacy entries are reacquired.
 - Made PIT transforms, pipelines, and expression graphs commit rows, overwrite deletions, and successful run metadata together. Failed runs roll back and cannot anchor incremental execution.
