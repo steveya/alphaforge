@@ -4,7 +4,7 @@ Status: active. Last synced with Linear on 2026-12-07.
 
 The release sequence builds on the [merged loader and PIT hardening](https://github.com/steveya/alphaforge/pull/14). The first tagged release establishes the supported load and ingestion workflows. The first major release makes a published dataset reproducible from pinned inputs.
 
-Current pickup: [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http). Keep original retrieval times with cached responses. The verified Git install from [ALP-44](https://linear.app/quant-macro/issue/ALP-44/installation-docs-point-users-to-the-verified-alphaforge-repository) landed in [PR #17](https://github.com/steveya/alphaforge/pull/17). [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies) owns the distribution rename and dependency migration.
+Next actionable ticket: [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together). Commit derived output and run status together. The verified Git install landed in [PR #17](https://github.com/steveya/alphaforge/pull/17), and the cache acquisition clock landed in [PR #18](https://github.com/steveya/alphaforge/pull/18). [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies) owns the distribution rename and dependency migration.
 
 ## 0.1 — Dependable loader and PIT workflows
 
@@ -13,7 +13,7 @@ Release parent [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-s
 | Order | Ticket | Work | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
 | 1 | [ALP-44](https://linear.app/quant-macro/issue/ALP-44/installation-docs-point-users-to-the-verified-alphaforge-repository) | Installation docs: point users to the verified Alphaforge repository | Done | — |
-| 2 | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) | Public-web acquisition: preserve original availability across HTTP cache reads | In Progress | — |
+| 2 | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) | Public-web acquisition: preserve original availability across HTTP cache reads | Done | — |
 | 3 | [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together) | PIT publication: commit derived output and run status together | Backlog | — |
 | 4 | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for) | Acquisition manifests: record payload identity and coverage for supported loaders | Backlog | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) |
 | 5 | [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies) | Packaging: rename the distribution and migrate downstream dependencies | Backlog | [ALP-44](https://linear.app/quant-macro/issue/ALP-44/installation-docs-point-users-to-the-verified-alphaforge-repository) |
