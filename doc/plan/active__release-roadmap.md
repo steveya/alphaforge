@@ -50,13 +50,13 @@ Release parent [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-r
 | Ticket | Work | State | Hard prerequisites |
 | --- | --- | --- | --- |
 | [ALP-52](https://linear.app/quant-macro/issue/ALP-52/incremental-loading-resume-backfills-from-durable-provider-checkpoints) | Commit acquired rows and provider checkpoints together. Prove interruption and restart for one provider. | Backlog | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) |
-| [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Batch slices over a single committed or pinned view and measure downstream parity. | Backlog | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version), [ALP-63](https://linear.app/quant-macro/issue/ALP-63/pit-slice-semantics-reconcile-observation-anchors-and-release) |
+| [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Batch slices over a single committed or pinned view and measure downstream parity. | Done | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version), [ALP-63](https://linear.app/quant-macro/issue/ALP-63/pit-slice-semantics-reconcile-observation-anchors-and-release) |
 
-ALP-46 covers the derived-output publication boundary. Promote either
+ALP-46 covers the derived-output publication boundary. Promote an
 independent ticket to a release blocker only if the accepted workflow requires it.
 
-The PIT slice plan tracks the shared selection rules, alignment, geometry, and
-recorded history around ALP-54. [PIT slice plan](active__pit-slice-selection.md) · [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time).
+The completed PIT slice plan records the shared selection rules, alignment,
+geometry, and recorded history around ALP-54. [PIT slice plan](done__pit-slice-selection.md) · [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time).
 
 ## Cloud batch pilot
 
