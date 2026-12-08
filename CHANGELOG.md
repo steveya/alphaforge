@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Grouped acquisition evidence and reused the adapter dataset contract when building receipts. Existing receipt JSON, cache payloads, and readback remain compatible. [Acquisition manifests](docs/guides/data-sources.md#acquisition-manifests).
 - Consolidated pipeline and expression graph run metadata handling while preserving stored run history, incremental resume and rollback behavior. [PIT publication contract](docs/guides/pit-api-contract.md#derived-publication).
 - Added offline dataset replay from a pinned bounded PIT version, recipe and fitted state. [Pinned PIT dataset replay](docs/guides/pit-dataset-replay.md).
 - Added bounded, date-precision ALFRED revision histories through `macro.alfred.revisions`. FRED selected snapshots remain available through `macro.fred`. [Data sources guide](docs/guides/data-sources.md#bounded-alfred-revisions).
