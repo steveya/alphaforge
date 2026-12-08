@@ -97,7 +97,8 @@ gh workflow run release.yml --repo steveya/alphaforge --ref "$release_tag"
 ```
 
 After the tagged run passes, use its run ID in the download command above. From
-the repository checkout with the verified tag, create the draft with those files.
+the repository checkout with the verified tag, prepare the release notes from
+the corresponding changelog section and create the draft with those files.
 
 ```bash
 (cd "$artifact_dir" && shasum -a 256 -c SHA256SUMS) &&
@@ -110,7 +111,7 @@ use the same full Alphaforge Git commit in their requirements. Positioning
 also pins the backtester revision with that dependency. Update the pins
 together when adopting a subsequent artifact, and resolve the combined graph
 in a fresh environment. Check both the direct and transitive requirements
-before replacing the verified installation instructions with the new wheel.
+before adopting the new wheel in consumer requirements.
 To rehearse compatibility before updating consumer manifests, first resolve
 and record the declared Git pins in a fresh test environment. Reinstall only
 Alphaforge with `python -m pip install --force-reinstall --no-deps /path/to/verified-wheel.whl`.

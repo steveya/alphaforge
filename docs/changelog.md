@@ -4,6 +4,24 @@ This page mirrors release notes from [`CHANGELOG.md`](https://github.com/steveya
 
 ## Unreleased
 
+## 0.1.0
+
+### Supported workflows
+
+- **FRED selected snapshots.** Fresh and cached data agree at the same UTC date cutoff. A selected snapshot represents that cutoff. Durable ingestion accepts complete, release-backed revisions.
+- **DTCC revisions.** Repeated ingestion keeps the same revision history at exact release boundaries. Use provider-backed timestamps for intraday PIT results.
+- **First Rate local artifacts.** The loader restores the last complete publication after interruption. FX close marks record UTC availability and the source file digest.
+- **Ezoic cache clocks.** Cache hits preserve the original retrieval time. Exports without provider release evidence use recorded retrieval time for availability.
+- **PIT publication.** Persisted transforms, pipelines, and expression graphs commit derived rows and success metadata together. A failed run rolls back. Use one active writer per local DuckDB store. Ingestion of release-backed results with declared date precision requires the explicit next-UTC-day policy.
+
+### Install and upgrade
+
+Install `steveya-alphaforge` from the 0.1.0 wheel with Python 3.10 or newer and DuckDB 1.4.4 or newer. Python code continues to use `import alphaforge`. Create a fresh environment when moving from the previous distribution. [Installation guide](getting-started/installation.md).
+
+Back up the local store and keep source files and acquisition receipts. Rebuild affected DTCC history from complete release-backed revisions and regenerate First Rate artifacts in a separate directory before switching readers. [PIT migration notes](guides/pit-migrations.md).
+
+### Changes
+
 - Validated the 0.1 wheel with DuckDB 1.4.4 as the minimum. The release gate covers FRED selected snapshots, repeatable timestamped DTCC revision ingestion, First Rate restart recovery and exact FX close marks, Ezoic cache availability, and single-writer PIT rollback. Upgrade in a fresh environment and follow the [PIT migration notes](guides/pit-migrations.md) when rebuilding affected stores and artifacts.
 - Added exact local-clock First Rate FX close selection with UTC bar availability and source archive hashes.
 - Renamed the Python distribution to `steveya-alphaforge`. Applications continue to use `import alphaforge`. The installation guide covers the transition to first-party GitHub release artifacts.
