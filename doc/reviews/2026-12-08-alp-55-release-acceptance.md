@@ -10,6 +10,17 @@ was a pretag build, `0.1.0.post1.dev14`. The same gate can run against
 a tagged candidate after verifying its own source commit and hashes.
 [Candidate Actions run](https://github.com/steveya/alphaforge/actions/runs/48098912474).
 
+The final reviewed candidate at commit
+`037790fb2935b790e4ad27d1e3540d895ebf1260` passed all seven
+CI checks. The downloaded wheel and source archive matched the Actions
+checksums. The wheel SHA-256 was
+`7f29b0fe3027cc459871513f266573317d6d094899f50de7f27e9e5ff00920f6`.
+The exact wheel passed the nowcast replay, 0.1.0 store upgrade, and all four
+consumer test slices. The original and replayed exports also matched all
+three Parquet file digests in that run.
+[Final candidate Actions run](https://github.com/steveya/alphaforge/actions/runs/48102200143) ·
+[Acceptance PR #38](https://github.com/steveya/alphaforge/pull/38).
+
 The installed nowcast benchmark exported two vintages, eight raw rows,
 and four transformed rows. The first rehearsal corrected the expected
 transformed row count from eight to four because a one-period transform
