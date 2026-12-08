@@ -111,3 +111,27 @@ def test_staleness_and_growth_helpers():
     qoq_out = qoq(monthly)
     assert pd.isna(yoy_out.iloc[0])
     assert pd.isna(qoq_out.iloc[0])
+
+
+def test_staleness_carries_off_grid_value_and_its_own_source_date():
+    dates = pd.to_datetime(["2025-01-02", "2025-01-04"], utc=True)
+    values = pd.Series([5.0, None], index=dates)
+    targets = pd.to_datetime(["2025-01-04", "2025-01-01", "2025-01-03", "2025-01-05"], utc=True)
+
+    aligned = forward_fill_with_staleness(values, max_staleness=pd.Timedelta(days=2), target_index=targets)
+
+    assert aligned.index.equals(targets)
+    assert aligned["value"].dropna().tolist() == [5.0, 5.0]
+    assert aligned["source_obs_date"].dropna().tolist() == [dates[0]] * 3
+    assert aligned["is_stale"].tolist() == [False, False, False, True]
+
+
+def test_staleness_reports_positive_age_days_for_wide_exact_intervals():
+    start = pd.Timestamp("1800-01-01T00:00:00.000000223Z")
+    end = pd.Timestamp("2200-01-01T00:00:00.000000223Z")
+    result = forward_fill_with_staleness(
+        pd.Series([1.0], index=[start]), target_index=pd.DatetimeIndex([end]),
+        max_staleness=pd.Timedelta(days=1),
+    ).iloc[0]
+    assert result["age"].days == result["age_days"] == 146097
+    assert result["is_stale"]

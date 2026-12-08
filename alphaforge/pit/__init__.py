@@ -1,5 +1,6 @@
 from .accessor import PITAccessor, ensure_pit_table
 from .adapters import PITAdapter
+from .alignment import align_pit_snapshot
 from .catalog import SeriesCatalog
 from .contract import PIT_CONTRACT_VERSION, PITContractVersion, get_pit_contract_version
 from .exceptions import (
@@ -167,6 +168,7 @@ __all__ = [
     "revision_event_stream",
     "revision_stability",
     "revision_volatility",
+    "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",
     "qoq",
