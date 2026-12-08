@@ -13,7 +13,7 @@ With Python 3.10+ and Git, install the verified `steveya-alphaforge` distributio
 from this repository. Python code imports `alphaforge`.
 
 ```bash
-python -m pip install "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@680ca75281f47c1bc34cbe09e659229a9f6ab192"
+python -m pip install "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@c2cf1e298d3f81c3d71ea903eb69e336165dfebe"
 ```
 
 For development:
