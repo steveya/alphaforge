@@ -620,6 +620,13 @@ still expects the `DataSource` shape.
 - `pit.snapshot`: requires `Query.asof`, currently supports only `vintage="latest"`
 - `pit.observations`: raw rows with optional as-of filtering, currently supports only `vintage="latest"`
 
+## Time local market-bar inputs
+
+For First Rate five-minute FX files, [select exact local bar starts](data-sources.md)
+and use the returned UTC close availability when aligning the marks to a decision.
+The archive hash identifies the bytes used for the replay. The bar availability is
+an observation clock and does not certify a historical acquisition vintage.
+
 ## Anti-leakage checklist
 
 1. Always specify `Query.asof` for `pit.snapshot` queries.
