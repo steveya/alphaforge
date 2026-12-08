@@ -25,6 +25,13 @@ from alphaforge.time.ref_period import (
     normalize_ref_freq,
 )
 
+from ._selection import (
+    NormalizedReleasePolicy,
+    ObservationSelection,
+    PITCutoff,
+    ReleaseSelection,
+    select_release_rows,
+)
 from .exceptions import (
     PITCausalityError,
     PITContractError,
@@ -1367,8 +1374,8 @@ class PITAccessor:
         start: pd.Timestamp | None = None,
         end: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
-        mode, value = normalize_release_selection_policy(policy)
-        if mode == "latest":
+        normalized = normalize_release_selection_policy(policy)
+        if normalized[0] == "latest":
             return self._get_snapshot_rows_with_source_asof(
                 series_key,
                 asof,
@@ -1376,8 +1383,35 @@ class PITAccessor:
                 end=end,
             )
 
-        filters = ["series_key = ?", "asof_utc <= ?"]
-        params: list[object] = [series_key, to_utc_naive(asof)]
+        selected = self._select_snapshot_rows(
+            series_key, PITCutoff(to_utc_aware(asof)), bounds=(start, end), policy=normalized,
+        ).rows
+        if selected.empty:
+            return pd.DataFrame(
+                {
+                    "obs_date": pd.Series(dtype="datetime64[ns, UTC]"),
+                    "source_asof_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+                    "value": pd.Series(dtype="float64"),
+                }
+            )
+
+        return selected[["obs_date", "asof_utc", "value"]].rename(
+            columns={"asof_utc": "source_asof_utc"}
+        )
+
+    def _select_snapshot_rows(
+        self,
+        series_key: str,
+        cutoff: PITCutoff,
+        *,
+        bounds: tuple[pd.Timestamp | None, pd.Timestamp | None],
+        policy: NormalizedReleasePolicy,
+        observations: ObservationSelection = "all",
+    ) -> ReleaseSelection:
+        start, end = bounds
+        comparison, bound = cutoff.duckdb_bound()
+        filters = ["series_key = ?", f"asof_utc {comparison} ?"]
+        params: list[object] = [series_key, bound]
         if start is not None:
             filters.append("obs_date >= ?")
             params.append(_inclusive_lower_bound(start))
@@ -1385,64 +1419,21 @@ class PITAccessor:
             filters.append("obs_date <= ?")
             params.append(to_utc_naive(end))
 
-        where_clause = " AND ".join(filters)
-        query = f"""
-            SELECT obs_date, asof_utc, value
+        eligible = self.conn.execute(
+            f"""
+            SELECT obs_date, asof_utc, value, revision_id
             FROM {_PIT_TABLE}
-            WHERE {where_clause}
-            ORDER BY obs_date ASC, asof_utc ASC
-        """
-        df = self.conn.execute(query, params).fetchdf()
-        if df.empty:
-            return pd.DataFrame(
-                {
-                    "obs_date": pd.Series(dtype="datetime64[ns, UTC]"),
-                    "source_asof_utc": pd.Series(dtype="datetime64[ns, UTC]"),
-                    "value": pd.Series(dtype="float64"),
-                }
-            )
-
-        df["obs_date"] = to_utc_aware(df["obs_date"])
-        df["asof_utc"] = to_utc_aware(df["asof_utc"])
-        df["value"] = pd.to_numeric(df["value"], errors="coerce")
-
-        selected_chunks: list[pd.DataFrame] = []
-        for obs_date, group in df.groupby("obs_date", sort=True):
-            group = group.sort_values("asof_utc")
-            if mode == "first":
-                selected = group.iloc[[0]]
-            elif mode == "rank":
-                rank = int(value)  # type: ignore[arg-type]
-                if rank > len(group):
-                    continue
-                selected = group.iloc[[rank - 1]]
-            elif mode == "horizon":
-                horizon = pd.Timedelta(value)
-                cutoff = pd.Timestamp(obs_date) + horizon
-                cutoff = min(cutoff, to_utc_aware(asof))
-                window = group[group["asof_utc"] <= cutoff]
-                if window.empty:
-                    continue
-                selected = window.iloc[[-1]]
-            else:
-                raise PITContractError(f"Unsupported release policy mode: {mode}")
-            selected_chunks.append(selected)
-
-        if not selected_chunks:
-            return pd.DataFrame(
-                {
-                    "obs_date": pd.Series(dtype="datetime64[ns, UTC]"),
-                    "source_asof_utc": pd.Series(dtype="datetime64[ns, UTC]"),
-                    "value": pd.Series(dtype="float64"),
-                }
-            )
-
-        selected_df = pd.concat(selected_chunks, ignore_index=True).rename(
-            columns={"asof_utc": "source_asof_utc"}
+            WHERE {" AND ".join(filters)}
+            """,
+            params,
+        ).fetchdf()
+        eligible["obs_date"] = to_utc_aware(eligible["obs_date"])
+        eligible["asof_utc"] = to_utc_aware(eligible["asof_utc"])
+        eligible["value"] = pd.to_numeric(eligible["value"], errors="coerce")
+        return select_release_rows(
+            eligible, policy, observations=observations,
+            exact_observation=start is not None and start == end,
         )
-        return selected_df[["obs_date", "source_asof_utc", "value"]].sort_values(
-            "obs_date"
-        ).reset_index(drop=True)
 
     @staticmethod
     def _align_snapshot_index(
