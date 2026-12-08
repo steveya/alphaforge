@@ -1,7 +1,7 @@
 # Point-in-time slice selection
 
 Status: active. Last synced with Linear on 2026-12-08.
-ALP-54 is in progress. [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream).
+The next actionable ticket is ALP-65. [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity).
 
 This is the API design for selecting histories, revision paths, and
 decision-specific feature windows from Alphaforge. Existing snapshot, tape,
@@ -42,11 +42,10 @@ appear in several cells of a snapshot path because it is still eligible.
 Release-event paths return the events once and keep the release clock.
 [Existing PIT read contract](../../docs/guides/pit-api-contract.md).
 
-## Proposed retrieval API
+## Retrieval API
 
-Names and signatures below describe the proposed public contract. The initial
-batch reads one store state and reuses `SnapshotSeriesSpec` for series identity,
-reference-period bounds, anchor, and release policy.
+The batch reads one store state and reuses `SnapshotSeriesSpec` for series
+identity, reference-period bounds, anchor, and release policy.
 
 ```python
 @dataclass(frozen=True)
@@ -71,8 +70,7 @@ class PITSelectionRequest:
 class PITSelectionResult:
     rows: pd.DataFrame
     requests: pd.DataFrame
-    pit_pin: str | None
-    recorded_version: RecordedStoreVersion | None  # added with commit-history support
+    pit_pin: str | None = None
 
 class PITAccessor:
     def select_slices(
@@ -81,9 +79,11 @@ class PITAccessor:
 
 class DatasetReplayStore:
     def select_slices(
-        self, pit_pin: str, requests: Sequence[PITSelectionRequest]
+        self, pin: str, requests: Sequence[PITSelectionRequest]
     ) -> PITSelectionResult: ...
 ```
+
+ALP-64 plans to add recorded store version identity for commit-history reads.
 
 Each request has one series and a unique caller-supplied ID. Cutoffs may repeat
 or come in any order. Multiple series for the same decision can use distinct
@@ -295,7 +295,7 @@ Its verified selection wrapper requires ALP-54.
 | --- | --- | --- | --- | --- |
 | 1 | [ALP-63](https://linear.app/quant-macro/issue/ALP-63/pit-slice-semantics-reconcile-observation-anchors-and-release) | Shared observation bounds, release policy, and exact clock boundaries | Done | ALP-50 |
 | 2 | [ALP-62](https://linear.app/quant-macro/issue/ALP-62/pit-alignment-preserve-source-identity-missing-states-and-freshness) | Alignment with complete source identity, missing states, and freshness | Done | ALP-50 |
-| 3 | [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Single-state and archive batch with matched downstream benchmarks | In Progress | ALP-50, ALP-63 |
+| 3 | [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Single-state and archive batch with matched downstream benchmarks | Done | ALP-50, ALP-63 |
 | 4 | [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity) | Pure geometry constructors and installed consumer parity | Backlog | ALP-54 |
 | 5 | [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants) | Bounded committed version history and version-owning selection | Backlog | ALP-50, ALP-51, ALP-54 |
 
@@ -314,11 +314,12 @@ slice tests passed. [PR #46](https://github.com/steveya/alphaforge/pull/46).
 ALP-62 delivered strict alignment with source identity and repaired the
 legacy off-grid fill. [PR #49](https://github.com/steveya/alphaforge/pull/49).
 
-ALP-54 owns the single-state batch and archive wrapper. Shape constructors
-depend on that batch. The alignment fix and the first recorded-version writer
-have separate gates. The Currency Factors batch benchmark can encode
-observation-age limits as explicit bounds. Preserve existing compatibility
-choices during migration and keep selection shared where contracts agree.
+ALP-54 delivered the single-state batch and archive wrapper. Both independent
+reviews verified that the committed reader resolves the caller's catalog and
+schema for selection and pin capture. The installed-wheel tests covered
+batch selection and archived replay. Shape constructors can now compile
+requests for the batch, including explicit observation-age bounds for Currency
+Factors. [PR #50](https://github.com/steveya/alphaforge/pull/50).
 
 The synthetic benchmark compares the Currency Factors last-observation read
 with a wider nowcast monthly history. The comparison hashes request IDs,
