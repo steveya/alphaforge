@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import pandas as pd
@@ -69,11 +70,17 @@ def test_ezoic_cache_hit_preserves_original_cutoff(tmp_path, url_type) -> None:
 
     first = source.fetch(Query(source.TABLE, []))
     acquired_at = first["asof_utc"].iloc[0]
+    manifest = source.get_cached_manifest()
+    assert manifest.payload_sha256 == sha256(payload).hexdigest()
+    assert manifest.acquired_at_utc == acquired_at.isoformat()
+    assert manifest.payload_kind == "http_response"
+    assert manifest.observed_entities == tuple(first["entity_id"])
     export.unlink()
     source._now_fn = lambda: acquired_at + pd.Timedelta(hours=1)
 
     cached = source.fetch(Query(source.TABLE, [], asof=acquired_at))
     pd.testing.assert_frame_equal(cached, first)
+    assert source.get_cached_manifest() == manifest
     assert source.fetch(
         Query(source.TABLE, [], asof=acquired_at - pd.Timedelta(microseconds=1))
     ).empty
@@ -94,3 +101,29 @@ def test_ezoic_region_identity_allows_only_exact_duplicates(conflicting: bool) -
             source.fetch(query)
     else:
         assert source.fetch(query)["value"].tolist() == [101]
+
+
+def test_ezoic_manifest_separates_http_acquisitions_from_equal_content(tmp_path, monkeypatch):
+    url = "https://example.com/data.json?token=credential-secret"
+    client = CachedHttpClient(cache_dir=tmp_path, cache_partition="flat")
+    source = EzoicAdRevenueDailySource(http_client=client, data_url=url)
+    payload = b'[{"date":"2026-01-02","value":101}]'
+    monkeypatch.setattr(client, "_download_with_retry", lambda *_args, **_kwargs: payload)
+
+    query = Query(source.TABLE, [], start=pd.Timestamp("2026-02-01"))
+    frame, first = source.fetch_with_manifest(query)
+    assert frame.empty and first.row_count == 1
+    assert first.requested_start is None
+    assert "credential-secret" not in first.to_json()
+    assert source.get_cached_manifest() == first
+
+    client.get_response(url=url, source=source.name, artifact_name="data.json", force=True)
+    _, same = source.fetch_with_manifest(query)
+    assert same.acquisition_id != first.acquisition_id
+    assert same.payload_sha256 == first.payload_sha256
+
+    payload = b'[{"date":"2026-01-02","value":102}]'
+    client.get_response(url=url, source=source.name, artifact_name="data.json", force=True)
+    _, changed = source.fetch_with_manifest(query)
+    assert changed.acquisition_id != same.acquisition_id
+    assert changed.payload_sha256 != same.payload_sha256

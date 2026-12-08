@@ -1,3 +1,4 @@
+from .acquisition import AcquisitionManifest
 from .adapter import SourceAdapter, SourceAdapterBase
 from .context import DataContext
 from .contracts import (
@@ -19,6 +20,7 @@ from .short_rates import (
 from .types import AcquisitionMetadata, CacheManifest, FetchFailure, FetchResult, StaleDataWarning
 
 __all__ = [
+    "AcquisitionManifest",
     "AcquisitionMetadata",
     "CacheManifest",
     "DataContext",

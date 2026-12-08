@@ -347,3 +347,69 @@ def test_fred_partial_policy_does_not_hide_normalization_or_cache_failures(adapt
     with pytest.raises(AttributeError):
         adapter.fetch(Query("macro.fred", ["value"], entities=["GDP"]),
                       policy=FetchPolicy(allow_partial=True))
+
+
+def test_snapshot_manifest_distinguishes_reacquisition_and_survives_cache_reopen(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from alphaforge.data.cache_layer import CacheLayer
+    from alphaforge.data.contracts import FetchPolicy
+    from alphaforge.data.sources.fred import FREDSourceAdapter
+
+    path = str(tmp_path / "cache.duckdb")
+    query = Query("macro.fred", [], start=pd.Timestamp("2024-01-01"),
+                  end=pd.Timestamp("2024-12-31"), asof=pd.Timestamp("2025-02-01"),
+                  entities=["GDP", "EMPTY", "FAILED"])
+    calls = []
+    value = 1.0
+
+    def acquire(_, *, series_id, **kwargs):
+        calls.append(series_id)
+        if series_id == "FAILED":
+            raise RuntimeError("provider-secret")
+        if series_id == "EMPTY":
+            return []
+        return [SimpleNamespace(series_key="GDP", obs_date=date(2024, 10, 1),
+                                asof_date=date(2025, 2, 1), value=value, units="USD")]
+
+    monkeypatch.setattr(FREDALFREDAdapter, "fetch_asof", acquire)
+    with duckdb.connect(path) as conn:
+        fred = FREDSourceAdapter("credential-secret", conn)
+        result = fred.fetch(query, policy=FetchPolicy(allow_partial=True))
+        first, empty = [item.manifest for item in result.acquisitions]
+        assert not result.complete and result.failures[0].entity == "FAILED"
+        assert first.result_kind == "snapshot"
+        assert first.availability_precision == "date"
+        assert first.requested_end == "2024-12-31T00:00:00+00:00"
+        assert first.observed_end == "2024-10-01T00:00:00+00:00"
+        assert first.units == (("value", "USD"),)
+        assert empty.row_count == 0 and empty.observed_start is None
+        assert "secret" not in first.to_json()
+        payload, = conn.execute("SELECT payload FROM cache_fetches WHERE series_key = 'GDP'").fetchone()
+        assert sha256(payload).hexdigest() == first.payload_sha256
+
+    with duckdb.connect(path) as conn:
+        fred = FREDSourceAdapter("credential-secret", conn)
+        cache = CacheLayer(conn, namespace=fred.cache_namespace)
+        assert cache.get_acquisition_manifest(first.acquisition_id) == first
+        from dataclasses import replace
+
+        narrower = replace(query, entities=["GDP"], start=pd.Timestamp("2024-09-01"))
+        cached = fred.fetch(narrower)
+        assert cached.acquisitions[0].manifest == first
+        assert calls == ["GDP", "EMPTY", "FAILED"]
+        refresh = FetchPolicy(cache_mode="refresh")
+        same = fred.fetch(narrower, policy=refresh).acquisitions[0].manifest
+        assert same.payload_sha256 == first.payload_sha256
+        assert same.acquisition_id != first.acquisition_id
+        assert cache.get_acquisition_manifest(first.acquisition_id) is None
+        value = 2.0
+        changed = fred.fetch(narrower, policy=refresh).acquisitions[0].manifest
+        assert changed.acquisition_id != same.acquisition_id
+        assert changed.payload_sha256 != same.payload_sha256
+        assert changed.requested_asof == same.requested_asof
+
+        conn.execute("UPDATE cache_fetches SET acquisition_id = NULL, acquisition_manifest = NULL")
+        legacy = fred.fetch(narrower)
+        assert legacy.acquisitions[0].manifest is None
+        assert legacy.data.value.tolist() == [2.0]

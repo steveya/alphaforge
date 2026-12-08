@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import json
 import re
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from alphaforge.data.acquisition import (
+    AcquisitionManifest,
+    build_acquisition_manifest,
+    configured_source_id,
+)
 from alphaforge.data.query import Query
 
-from .http import CachedHttpClient
+from .http import CachedHttpClient, HttpAcquisition
 from .schema_helpers import table_schema
 from .tabular import TabularDocumentSourceBase, artifact_name_from_url, resolved_text_series
 from .utils import coalesce_columns, ensure_date_utc, make_entity_id, to_float
@@ -71,35 +77,83 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
                     return records
         return []
 
-    def _load_records(self) -> tuple[list[dict[str, Any]], pd.Timestamp]:
+    def _request(self) -> tuple[str, str]:
         if self._data_url:
-            payload, retrieved_at = self._get_response(
-                url=self._data_url,
-                source="ezoic_adrevenue_daily",
-                artifact_name=artifact_name_from_url(self._data_url, "adrevenue.json"),
-            )
+            return self._data_url, artifact_name_from_url(self._data_url, "adrevenue.json")
+        return self._page_url, artifact_name_from_url(self._page_url, "adrevenue.html")
+
+    def _read_export(self) -> tuple[pd.DataFrame, HttpAcquisition | None]:
+        url, artifact = self._request()
+        payload, retrieved_at, receipt = self._get_response_with_receipt(
+            url=url, source=self.name, artifact_name=artifact,
+        )
+        return self._parse_export(payload, retrieved_at), receipt
+
+    def fetch(self, q: Query) -> pd.DataFrame:
+        self._require_table(q)
+        frame, _ = self._read_export()
+        return self._finalize(frame, q=q, schema=self._schema(), sort_by=[])
+
+    def fetch_with_manifest(self, q: Query) -> tuple[pd.DataFrame, AcquisitionManifest | None]:
+        """Fetch rows with evidence about the entire response before filtering."""
+        self._require_table(q)
+        frame, receipt = self._read_export()
+        manifest = self._manifest(frame, receipt) if receipt is not None else None
+        return self._finalize(frame, q=q, schema=self._schema(), sort_by=[]), manifest
+
+    def get_cached_manifest(self) -> AcquisitionManifest | None:
+        """Read the current cached public export receipt without network access."""
+        if not self._uses_builtin_cache():
+            return None
+        url, artifact = self._request()
+        receipt = self._http.get_cached_response(url=url, source=self.name, artifact_name=artifact)
+        if receipt is None:
+            return None
+        frame = self._parse_export(receipt.payload, pd.Timestamp(receipt.retrieved_at))
+        return self._manifest(frame, receipt)
+
+    def _uses_builtin_cache(self) -> bool:
+        client = self._http
+        return (
+            getattr(client.get_bytes, "__func__", None) is CachedHttpClient._default_get_bytes
+            and getattr(getattr(client, "get_response", None), "__func__", None)
+            is CachedHttpClient._default_get_response
+        )
+
+    def _manifest(self, frame: pd.DataFrame, receipt: HttpAcquisition) -> AcquisitionManifest:
+        url, _ = self._request()
+        if sha256(receipt.payload).hexdigest() != receipt.sha256:
+            raise ValueError("HTTP acquisition payload does not match its receipt")
+        return build_acquisition_manifest(
+            frame,
+            source=self.name,
+            query=Query(self.TABLE, []),
+            configuration=configured_source_id("json" if self._data_url else "html", url),
+            acquired_at=pd.Timestamp(receipt.retrieved_at),
+            payload_sha256=receipt.sha256,
+            acquisition_id=receipt.acquisition_id,
+            payload_kind="http_response",
+            parser_version="ezoic-export:1",
+            result_kind="snapshot",
+            availability_basis="snapshot",
+            availability_precision="timestamp",
+            units=(("value", "index"),),
+            retention="replaceable_cache" if self._uses_builtin_cache() else "none",
+            obs_col="date",
+            entity_col="entity_id",
+        )
+
+    def _parse_export(self, payload: bytes, retrieved_at: pd.Timestamp) -> pd.DataFrame:
+        if self._data_url:
             parsed = json.loads(payload.decode())
             if isinstance(parsed, dict):
                 records = self._coerce_records(parsed.get("data")) or self._coerce_records(parsed.get("series"))
             else:
                 records = self._coerce_records(parsed)
-            return records, retrieved_at
-
-        payload, retrieved_at = self._get_response(
-            url=self._page_url,
-            source="ezoic_adrevenue_daily",
-            artifact_name=artifact_name_from_url(self._page_url, "adrevenue.html"),
-        )
-        html = payload.decode(errors="ignore")
-        return self._extract_records_from_html(html), retrieved_at
-
-    def fetch(self, q: Query) -> pd.DataFrame:
-        self._require_table(q)
-
-        records, retrieved_at = self._load_records()
-        schema = self._schema()
+        else:
+            records = self._extract_records_from_html(payload.decode(errors="ignore"))
         if not records:
-            return self._empty_frame(schema)
+            return self._empty_frame(self._schema())
 
         frame = pd.DataFrame(records)
         out = pd.DataFrame(index=frame.index)
@@ -116,4 +170,4 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
         out = out.dropna(subset=["date"]).drop_duplicates()
         if out.duplicated(subset=["date", "entity_id"]).any():
             raise ValueError("Ezoic export contains conflicting records for the same date and region")
-        return self._finalize(out, q=q, schema=schema, sort_by=[])
+        return out

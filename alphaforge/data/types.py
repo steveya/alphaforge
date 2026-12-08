@@ -13,6 +13,7 @@ from typing import Optional
 
 import pandas as pd
 
+from .acquisition import AcquisitionManifest
 from .contracts import AvailabilityBasis, AvailabilityPrecision, ResultKind
 
 
@@ -52,6 +53,7 @@ class AcquisitionMetadata:
     cached_at: datetime | None = None
     cache_variant: str = ""
     cache_namespace: str | None = None
+    manifest: AcquisitionManifest | None = None
 
 
 @dataclass(frozen=True)

@@ -50,6 +50,8 @@ at the `DataContext` boundary.
 
 ## Value Types
 
+::: alphaforge.data.AcquisitionManifest
+
 ::: alphaforge.data.types
 
 ## Cache Layer

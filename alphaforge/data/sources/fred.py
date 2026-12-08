@@ -15,8 +15,9 @@ import duckdb
 import pandas as pd
 
 from ...pit.adapters.fred import FREDALFREDAdapter
+from ..acquisition import AcquisitionManifest
 from ..adapter import SourceAdapterBase
-from ..cache_layer import CacheLayer, filter_observations
+from ..cache_layer import CacheLayer, filter_observations, record_adapter_acquisition
 from ..contracts import (
     DataFetchError,
     DatasetContract,
@@ -27,6 +28,7 @@ from ..contracts import (
 from ..query import Query
 from ..types import AcquisitionMetadata, FetchFailure, FetchResult
 
+_PARSER_VERSION = "fred-snapshot:1"
 _COLUMNS = ["series_key", "obs_date", "asof_utc", "value"]
 
 
@@ -79,7 +81,8 @@ class FREDSourceAdapter(SourceAdapterBase):
         policy: FetchPolicy | None = None,
     ) -> FetchResult:
         """Fetch PIT macro data for requested series."""
-        self.describe(query.table).validate_query(query)
+        contract = self.describe(query.table)
+        contract.validate_query(query)
         resolved = resolve_fetch_policy(policy, max_staleness)
         entities = list(query.entities or [])
 
@@ -94,13 +97,13 @@ class FREDSourceAdapter(SourceAdapterBase):
             # Try cache
             cached = self._cache_lookup(series_id, snapshot_query, resolved)
             if cached is not None:
-                df, cached_at = cached
+                df, cached_at, manifest = cached
                 frames.append(df)
                 acquisitions.append(AcquisitionMetadata(
                     entity=series_id, start=query.start, end=query.end,
                     asof=snapshot_query.asof, cached_at=cached_at,
                     cache_variant=f"snapshot:{asof_date}",
-                    cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
+                    cache_namespace=self.cache_namespace, manifest=manifest,
                 ))
                 continue
 
@@ -119,6 +122,7 @@ class FREDSourceAdapter(SourceAdapterBase):
                 failures.append(FetchFailure(series_id, message, type(exc).__name__))
                 continue
 
+            acquired_at = pd.Timestamp.now(tz="UTC")
             # Convert PITObservation list → DataFrame
             rows = []
             for obs in observations:
@@ -130,15 +134,22 @@ class FREDSourceAdapter(SourceAdapterBase):
                         "value": obs.value,
                     }
                 )
-            df = pd.DataFrame(rows, columns=_COLUMNS)
+            df = filter_observations(
+                pd.DataFrame(rows, columns=_COLUMNS), snapshot_query, availability_precision="date",
+            )
             frames.append(df)
-
-            # Persist to cache
-            self._cache_store(df, snapshot_query, series_id)
+            known_units = {getattr(obs, "units", None) for obs in observations}
+            unit = next(iter(known_units)) if len(known_units) == 1 else None
+            manifest = record_adapter_acquisition(
+                df, query=snapshot_query, source=self.source_name, namespace=self.cache_namespace,
+                contract=contract, parser_version=_PARSER_VERSION, acquired_at=acquired_at,
+                cache=self._cache, series_key=series_id, variant=f"snapshot:{asof_date}",
+                units=(("value", unit),) if unit else (),
+            )
             acquisitions.append(AcquisitionMetadata(
                 entity=series_id, start=query.start, end=query.end,
                 asof=snapshot_query.asof, cache_variant=f"snapshot:{asof_date}",
-                cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
+                cache_namespace=self.cache_namespace, manifest=manifest,
             ))
 
         if not frames:
@@ -153,7 +164,7 @@ class FREDSourceAdapter(SourceAdapterBase):
 
         combined = filter_observations(combined, query, availability_precision="date")
         return FetchResult(
-            data=self.describe(query.table)._project_result(combined, query),
+            data=contract._project_result(combined, query),
             source=self.source_name,
             dataset=query.table,
             is_pit=True,
@@ -178,26 +189,14 @@ class FREDSourceAdapter(SourceAdapterBase):
         series_id: str,
         query: Query,
         policy: FetchPolicy,
-    ) -> Optional[tuple[pd.DataFrame, datetime]]:
+    ) -> tuple[pd.DataFrame, datetime, AcquisitionManifest | None] | None:
         if self._cache is None:
             return None
-        return self._cache.lookup_fetch(
+        return self._cache.lookup_fetch_with_manifest(
             query=query,
             series_key=series_id,
             source=self.source_name,
             is_pit=True,
             variant=f"snapshot:{query.asof.date() if query.asof is not None else ''}",
             policy=policy,
-        )
-
-    def _cache_store(self, df: pd.DataFrame, query: Query, series_id: str) -> None:
-        if self._cache is None:
-            return
-        self._cache.store_fetch(
-            df,
-            query=query,
-            source=self.source_name,
-            is_pit=True,
-            series_key=series_id,
-            variant=f"snapshot:{query.asof.date() if query.asof is not None else ''}",
         )

@@ -138,6 +138,15 @@ class CachedHttpClient:
         self._write_cache_file(path, response)
         return response
 
+    def get_cached_response(
+        self, *, url: str, source: str, artifact_name: str,
+        params: Optional[Mapping[str, str]] = None,
+    ) -> HttpAcquisition | None:
+        """Read a verified cached GET response without downloading it."""
+        return self._read_cache_file(
+            self._cache_path(url=url, source=source, artifact_name=artifact_name, params=params)
+        )
+
     # Preserve the built-in readers so source adapters can recognize overrides.
     _default_get_bytes = get_bytes
     _default_get_response = get_response

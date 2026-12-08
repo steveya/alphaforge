@@ -17,8 +17,9 @@ from uuid import uuid4
 import duckdb
 import pandas as pd
 
+from ..acquisition import AcquisitionManifest
 from ..adapter import SourceAdapterBase
-from ..cache_layer import CacheLayer, filter_observations
+from ..cache_layer import CacheLayer, filter_observations, record_adapter_acquisition
 from ..contracts import (
     DataFetchError,
     DatasetContract,
@@ -33,6 +34,7 @@ from ..source import DataSource
 from ..transforms.dtcc_pit import dtcc_daily_to_pit_observations
 from ..types import AcquisitionMetadata, CacheManifest, FetchFailure, FetchResult
 
+_PARSER_VERSION = "dtcc-daily-pit:1"
 _COLUMNS = ["series_key", "obs_date", "asof_utc", "value", "source"]
 
 _DEFAULT_RAW_COLUMNS = (
@@ -120,6 +122,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
             cache_conn = duckdb.connect()
             cache_namespace = f"{self.source_name}:instance:{uuid4().hex}"
         self.cache_namespace = cache_namespace
+        self._acquisition_namespace = cache_namespace or f"{self.source_name}:instance:{uuid4().hex}"
         if cache_conn is not None and cache_namespace is not None:
             self._cache = CacheLayer(cache_conn, namespace=cache_namespace)
 
@@ -135,6 +138,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
     def _result(
         self, query: Query, frame: pd.DataFrame, *, cached_at: datetime | None = None,
         cache_variant: str = "", acquired: bool = True, failures: tuple[FetchFailure, ...] = (),
+        manifest: AcquisitionManifest | None = None,
     ) -> FetchResult:
         return FetchResult(
             data=self.describe(query.table)._project_result(filter_observations(frame, query), query),
@@ -146,7 +150,7 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
             acquisitions=(AcquisitionMetadata(
                 start=query.start, end=query.end, asof=query.asof, cached_at=cached_at,
                 cache_variant=cache_variant,
-                cache_namespace=self._cache.namespace if self._cache is not None else self.cache_namespace,
+                cache_namespace=self.cache_namespace, manifest=manifest,
             ),) if acquired else (),
         )
 
@@ -235,13 +239,15 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
         planning_time = self._planning_time()
         variant = self._cache_variant(query, planning_time)
         if self._cache is not None:
-            cached = self._cache.lookup_fetch(
+            cached = self._cache.lookup_fetch_with_manifest(
                 query=query, source=self.source_name, is_pit=True,
                 policy=resolved, variant=variant,
             )
             if cached is not None:
-                frame, cached_at = cached
-                return self._result(query, frame, cached_at=cached_at, cache_variant=variant)
+                frame, cached_at, manifest = cached
+                return self._result(
+                    query, frame, cached_at=cached_at, cache_variant=variant, manifest=manifest,
+                )
 
         try:
             if variant:
@@ -258,20 +264,23 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
                 query, pd.DataFrame(columns=_COLUMNS), acquired=False,
                 failures=(FetchFailure(None, message, type(exc).__name__),),
             )
+        acquired_at = pd.Timestamp.now(tz="UTC")
         pit_df = filter_observations(
             self._to_pit(dataset, raw_df), replace(query, entities=None, asof=None)
         )
+        coverage = replace(query, entities=None, asof=query.asof if variant else None)
+        manifest = self._record_acquisition(pit_df, coverage, variant, acquired_at)
+        return self._result(query, pit_df, cache_variant=variant, manifest=manifest)
 
-        if self._cache is not None:
-            self._cache.store_fetch(
-                pit_df,
-                query=query,
-                source=self.source_name,
-                is_pit=True,
-                variant=variant,
-            )
-
-        return self._result(query, pit_df, cache_variant=variant)
+    def _record_acquisition(
+        self, frame: pd.DataFrame, query: Query, variant: str, acquired_at: pd.Timestamp,
+    ) -> AcquisitionManifest:
+        return record_adapter_acquisition(
+            frame, query=query, source=self.source_name, namespace=self._acquisition_namespace,
+            contract=self.describe(query.table), parser_version=_PARSER_VERSION,
+            acquired_at=acquired_at, cache=self._cache, variant=variant,
+            units=(("trade_count", "count"),),
+        )
 
     def prefetch(
         self,
@@ -296,15 +305,12 @@ class DTCCPPDAdapterBase(SourceAdapterBase):
                 raw_df = self._raw_fetch(dataset, coverage.start, coverage.end, planning_time=planning_time)
         except Exception as exc:
             raise DataFetchError(self.source_name, dataset, "Provider acquisition failed") from exc
+        acquired_at = pd.Timestamp.now(tz="UTC")
         pit_df = filter_observations(self._to_pit(dataset, raw_df), coverage)
 
         if self._cache is not None:
-            self._cache.store_fetch(
-                pit_df,
-                query=coverage,
-                source=self.source_name,
-                is_pit=True,
-                variant=self._cache_variant(coverage, planning_time),
+            self._record_acquisition(
+                pit_df, coverage, self._cache_variant(coverage, planning_time), acquired_at,
             )
             manifest = self._cache.get_manifest(dataset=dataset, source=self.source_name)
             if manifest is not None:

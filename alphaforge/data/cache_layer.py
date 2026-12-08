@@ -12,13 +12,15 @@ import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from io import BytesIO
 from typing import Optional
 
 import duckdb
 import pandas as pd
 
-from .contracts import AvailabilityPrecision, FetchPolicy, resolve_fetch_policy
+from .acquisition import AcquisitionManifest, build_acquisition_manifest, configured_source_id
+from .contracts import AvailabilityPrecision, DatasetContract, FetchPolicy, resolve_fetch_policy
 from .query import Query
 from .types import CacheManifest, StaleDataWarning
 
@@ -141,6 +143,8 @@ class CacheLayer:
         """)
         self._migrate_namespace_schema()
         self._conn.execute(f"ALTER TABLE {_MANIFEST_TABLE} ADD COLUMN IF NOT EXISTS entity_keys_json TEXT")
+        self._conn.execute(f"ALTER TABLE {_FETCH_TABLE} ADD COLUMN IF NOT EXISTS acquisition_id TEXT")
+        self._conn.execute(f"ALTER TABLE {_FETCH_TABLE} ADD COLUMN IF NOT EXISTS acquisition_manifest TEXT")
 
     def _migrate_namespace_schema(self) -> None:
         """Keep pre-namespace rows accessible only through the default namespace."""
@@ -322,9 +326,22 @@ class CacheLayer:
         isolates source options or selected snapshots (for example FRED asof).
         Frames are serialized as Parquet to retain all columns and dtypes.
         """
-        keys = [c for c in ("series_key", "obs_date", "asof_utc") if c in df]
-        frame = df.drop_duplicates(keys, keep="last") if keys else df
-        payload = frame.to_parquet(index=False)
+        frame, payload = _encode_fetch(df)
+        self._store_fetch(frame, payload, query=query, source=source, is_pit=is_pit,
+                          series_key=series_key, variant=variant, manifest=None)
+
+    def _store_fetch(
+        self,
+        frame: pd.DataFrame,
+        payload: bytes,
+        *,
+        query: Query,
+        source: str,
+        is_pit: bool,
+        series_key: str | None,
+        variant: str,
+        manifest: AcquisitionManifest | None,
+    ) -> None:
         start, end = _utc_naive(query.start), _utc_naive(query.end)
         # DuckDB's TIMESTAMP stores microseconds. Record only known coverage,
         # and invalidate outward so a refresh cannot leave an overlapping payload.
@@ -347,10 +364,13 @@ class CacheLayer:
             )
             self._conn.execute(
                 f"""INSERT INTO {_FETCH_TABLE}
-                    (dataset, source, series_key, is_pit, variant, range_start, range_end, populated_at, payload, namespace)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (dataset, source, series_key, is_pit, variant, range_start, range_end, populated_at,
+                     payload, namespace, acquisition_id, acquisition_manifest)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [query.table, source, series_key, is_pit, variant, coverage_start, coverage_end,
-                 datetime.now(timezone.utc), payload, self._namespace],
+                 datetime.now(timezone.utc), payload, self._namespace,
+                 manifest.acquisition_id if manifest is not None else None,
+                 manifest.to_json() if manifest is not None else None],
             )
 
     def lookup_fetch(
@@ -364,6 +384,24 @@ class CacheLayer:
         max_staleness: timedelta | None = None,
         policy: FetchPolicy | None = None,
     ) -> tuple[pd.DataFrame, datetime] | None:
+        """Read the cached frame and insertion time."""
+        hit = self.lookup_fetch_with_manifest(
+            query=query, source=source, is_pit=is_pit, series_key=series_key,
+            variant=variant, max_staleness=max_staleness, policy=policy,
+        )
+        return (hit[0], hit[1]) if hit is not None else None
+
+    def lookup_fetch_with_manifest(
+        self,
+        *,
+        query: Query,
+        source: str,
+        is_pit: bool,
+        series_key: str | None = None,
+        variant: str = "",
+        max_staleness: timedelta | None = None,
+        policy: FetchPolicy | None = None,
+    ) -> tuple[pd.DataFrame, datetime, AcquisitionManifest | None] | None:
         """Read one acquisition covering the whole request, or miss.
 
         A missing bound matches only another missing bound: provider defaults
@@ -381,7 +419,7 @@ class CacheLayer:
         start = start.floor("us") if start is not None else None
         end = end.ceil("us") if end is not None else None
         row = self._conn.execute(
-            f"""SELECT payload, populated_at FROM {_FETCH_TABLE}
+            f"""SELECT payload, populated_at, acquisition_manifest FROM {_FETCH_TABLE}
                 WHERE dataset = ? AND source = ? AND namespace = ? AND is_pit = ? AND variant = ?
                 AND series_key IS NOT DISTINCT FROM ?
                 AND ((range_start IS NULL AND ? IS NULL) OR range_start <= ?)
@@ -402,7 +440,19 @@ class CacheLayer:
                     StaleDataWarning,
                     stacklevel=2,
                 )
-        return pd.read_parquet(BytesIO(row[0])), cached_at
+        manifest = AcquisitionManifest.from_json(row[2]) if row[2] is not None else None
+        if manifest is not None and sha256(row[0]).hexdigest() != manifest.payload_sha256:
+            return None
+        return pd.read_parquet(BytesIO(row[0])), cached_at, manifest
+
+    def get_acquisition_manifest(self, acquisition_id: str) -> AcquisitionManifest | None:
+        """Read a receipt for a retained acquisition in this namespace."""
+        row = self._conn.execute(
+            f"""SELECT acquisition_manifest FROM {_FETCH_TABLE}
+                WHERE namespace = ? AND acquisition_id = ?""",
+            [self._namespace, acquisition_id],
+        ).fetchone()
+        return AcquisitionManifest.from_json(row[0]) if row and row[0] is not None else None
 
     # ------------------------------------------------------------------
     # Lookup
@@ -548,3 +598,53 @@ class CacheLayer:
             f"UPDATE {_FETCH_TABLE} SET populated_at = ? WHERE dataset = ? AND source = ? AND namespace = ?",
             [old_time, dataset, source, self._namespace],
         )
+
+
+
+def _encode_fetch(df: pd.DataFrame) -> tuple[pd.DataFrame, bytes]:
+    keys = [col for col in ("series_key", "obs_date", "asof_utc") if col in df]
+    frame = df.drop_duplicates(keys, keep="last") if keys else df
+    return frame, frame.to_parquet(index=False)
+
+
+def record_adapter_acquisition(
+    frame: pd.DataFrame,
+    *,
+    query: Query,
+    source: str,
+    namespace: str,
+    contract: DatasetContract,
+    parser_version: str,
+    acquired_at: pd.Timestamp,
+    cache: CacheLayer | None,
+    series_key: str | None = None,
+    variant: str = "",
+    units: tuple[tuple[str, str], ...] = (),
+) -> AcquisitionManifest:
+    """Capture decoded adapter output and optionally retain its exact bytes."""
+    frame, payload = _encode_fetch(frame)
+    request = query if series_key is None else Query(
+        query.table, [], start=query.start, end=query.end, asof=query.asof, entities=[series_key],
+    )
+    receipt = build_acquisition_manifest(
+        frame,
+        source=source,
+        query=request,
+        configuration=configured_source_id(source, namespace),
+        acquired_at=acquired_at,
+        payload_sha256=sha256(payload).hexdigest(),
+        payload_kind="normalized_parquet",
+        parser_version=parser_version,
+        result_kind=contract.result_kind,
+        availability_basis=contract.availability_basis,
+        availability_precision=contract.availability_precision,
+        units=units,
+        retention="replaceable_cache" if cache is not None else "none",
+    )
+    if cache is not None:
+        cache._store_fetch(
+            frame, payload, query=query, source=source,
+            is_pit=contract.result_kind in ("snapshot", "revisions"),
+            series_key=series_key, variant=variant, manifest=receipt,
+        )
+    return receipt

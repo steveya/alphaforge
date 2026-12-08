@@ -196,6 +196,15 @@ def test_builtin_dtcc_cache_isolates_daily_aggregates_by_cutoff():
     assert early.acquisitions[0].cache_variant != latest.acquisitions[0].cache_variant
     assert cached.cached_at is not None
     pd.testing.assert_frame_equal(cached.data, early.data)
+    manifest = early.acquisitions[0].manifest
+    assert cached.acquisitions[0].manifest == manifest
+    assert manifest.result_kind == "revisions"
+    assert manifest.availability_basis == "release"
+    assert manifest.availability_precision == "timestamp"
+    assert manifest.requested_asof == "2025-01-04T00:00:00+00:00"
+    assert manifest.requested_entities is None
+    assert key in manifest.observed_entities and manifest.row_count > len(early.data)
+    assert latest.acquisitions[0].manifest.payload_sha256 != manifest.payload_sha256
 
     later_week = ctx.load("dtcc.ppd", columns=["value"], entities=[key], end="2025-01-05")
     earlier_week = ctx.load("dtcc.ppd", columns=["value"], entities=[key], end="2025-01-02")

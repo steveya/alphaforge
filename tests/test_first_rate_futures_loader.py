@@ -204,6 +204,15 @@ def test_context_adapter_reads_manifest_and_fetches_data(tmp_path) -> None:
     assert result.is_pit is False
     assert result.data["series_key"].tolist() == ["ES", "ES", "ES", "ES"]
     assert result.data["active_contract_id"].tolist()[-1] == "ES_U24"
+    manifest = adapter.get_acquisition_manifest(result.dataset)
+    assert result.acquisitions[0].manifest == manifest
+    assert manifest.payload_kind == "published_parquet"
+    assert manifest.observed_entities == ("ES",)
+    from hashlib import sha256
+
+    assert manifest.payload_sha256 == sha256(
+        (artifact_root / "continuous_eod_research/data.parquet").read_bytes()
+    ).hexdigest()
 
 
 def test_futures_adapter_contract_and_empty_projection(tmp_path):
@@ -561,7 +570,9 @@ def test_futures_restart_recovers_interrupted_publication(tmp_path, recover_with
     _write_contract(path, ["2024-03-12 12:00:00,10,12,9,11,10"])
     artifacts = loader.ingest()
     previous_files = {
-        file.relative_to(root): file.read_bytes() for file in root.glob("*/*.parquet")
+        file.relative_to(root): file.read_bytes()
+        for pattern in ("*/*.parquet", "manifests/acquisitions.json")
+        for file in root.glob(pattern)
     }
     _write_contract(path, ["2024-03-13 12:00:00,20,21,19,20,30"])
     table = "futures.contract_5m_dense"
@@ -593,7 +604,9 @@ def test_futures_restart_recovers_interrupted_publication(tmp_path, recover_with
     assert not pending.exists()
     if recover_with != "writer":
         assert {
-            file.relative_to(root): file.read_bytes() for file in root.glob("*/*.parquet")
+            file.relative_to(root): file.read_bytes()
+            for pattern in ("*/*.parquet", "manifests/acquisitions.json")
+            for file in root.glob(pattern)
         } == previous_files
 
 

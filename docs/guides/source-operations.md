@@ -13,6 +13,12 @@ Forced refresh produces a new acquisition even when the bytes match.
 
 The default monthly cache starts a new partition when a request is made in
 the next UTC month. A missing or invalid entry requires a new acquisition.
+
+The Ezoic loader can expose the original HTTP evidence with
+`fetch_with_manifest(query)` or read the current cache without contacting the
+provider with `get_cached_manifest()`. The receipt describes the full export
+before query filters and uses the installed parser version. A legacy custom
+bytes reader can still serve Ezoic rows, with no HTTP receipt attached.
 Entries written before receipts, including the separate timestamp sidecars,
 are reacquired on first use because they lack a verified link between the
 payload and its timestamp.

@@ -7,7 +7,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import mkdtemp
@@ -17,6 +17,7 @@ import pandas as pd
 
 _PENDING_NAME = ".first-rate.pending"
 _STAGE_NAME = re.compile(r"\.first-rate-[a-z0-9_]+")
+_ACQUISITION_PATH = Path("manifests/acquisitions.json")
 
 
 @contextmanager
@@ -155,17 +156,25 @@ def read_artifacts(root: Path, paths: tuple[Path, ...]) -> Iterator[bool]:
         yield True
 
 
-def publish_parquet(root: Path, frames: Mapping[Path, pd.DataFrame]) -> None:
+def publish_parquet(
+    root: Path,
+    frames: Mapping[Path, pd.DataFrame],
+    *,
+    acquisition_receipts: Callable[[Mapping[Path, Path]], str],
+) -> None:
     """Serialize output first and restore prior files if publication fails."""
     root.mkdir(parents=True, exist_ok=True)
     staging = Path(mkdtemp(prefix=".first-rate-", dir=root))
-    relative_paths = tuple(path.relative_to(root) for path in frames)
+    relative_paths = (*tuple(path.relative_to(root) for path in frames), _ACQUISITION_PATH)
     cleanup = True
     try:
         staged = {path: staging / path.relative_to(root) for path in frames}
         for path, frame in frames.items():
             staged[path].parent.mkdir(parents=True, exist_ok=True)
             frame.to_parquet(staged[path], index=False)
+        receipt_path = staging / _ACQUISITION_PATH
+        receipt_path.write_text(acquisition_receipts(staged), encoding="utf-8")
+        staged[root / _ACQUISITION_PATH] = receipt_path
 
         with _publication_lock(root):
             _recover_pending(root, relative_paths)
