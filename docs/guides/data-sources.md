@@ -465,3 +465,10 @@ artifact root, and exposes those artifacts through a `SourceAdapter`.
 
 See [First Rate futures guide](first-rate-futures.md) for the expected folder
 structure, environment variables, and dataset names.
+
+For a fixed intraday execution clock, use `FirstRateBarsAdapter.read_fx_close_marks` on
+the local archive. Pass explicit timezone-naive `datetime.time` values for bar starts
+and optional inclusive source-calendar dates. The result gives local bar starts, UTC
+starts, UTC close availability and the native quote close. An archived file name and
+SHA-256 accompany the rows. Exact missing marks stay absent, and the method does not
+retain each instrument's full intraday history in the normal adapter cache.
