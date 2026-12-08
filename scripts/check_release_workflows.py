@@ -16,6 +16,7 @@ TEST_FILES = (
     "tests/test_first_rate_futures_loader.py",
     "tests/test_first_rate_bars.py",
     "tests/public_web/test_ezoic_adrevenue_daily.py",
+    "tests/test_pit_gdp_derived.py",
     "tests/test_pit_publication.py",
 )
 
@@ -23,8 +24,9 @@ TEST_FILES = (
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
+    for name in ("PYTHONPATH", "PYTHONHOME", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+        env.pop(name, None)
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     print(
         f"Python {sys.version.split()[0]}, DuckDB {version('duckdb')}, "
         f"pandas {version('pandas')}",
@@ -48,6 +50,8 @@ def main() -> None:
                 "no:cacheprovider",
                 "-o",
                 "addopts=",
+                "-o",
+                "pythonpath=",
                 "-m",
                 "not network",
                 "-q",
