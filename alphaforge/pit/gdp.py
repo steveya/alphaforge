@@ -6,7 +6,16 @@ from typing import Any, Literal
 
 import pandas as pd
 
-from .accessor import _PIT_TABLE, PITAccessor, _pit_write_transaction, to_utc_aware, to_utc_naive
+from .accessor import (
+    _PIT_TABLE,
+    PITAccessor,
+    _pit_write_transaction,
+    _RunOutcome,
+    _RunResume,
+    _RunWindow,
+    to_utc_aware,
+    to_utc_naive,
+)
 from .models import PITExpressionGraphResult, PITExpressionGraphSpec, PITExpressionNode
 
 GDPC1_QOQ_SAAR_RF_RT_SERIES_KEY = "GDPC1_QOQ_SAAR_RF_RT"
@@ -236,20 +245,23 @@ def apply_gdpc1_qoq_saar_rf_rel(
         pit._insert_expression_graph_run(
             run_id=run_id,
             graph_id=resolved_graph_id,
-            start_obs=start_obs,
-            end_obs=end_obs,
-            start_asof=start_asof,
-            end_asof=end_asof,
-            incremental=incremental,
-            requested_since_asof=since_asof,
-            effective_start_asof=effective_start_asof,
-            requested_since_run_id=since_run_id,
-            max_output_asof=max_output_asof,
-            rows_written=rows_written,
+            window=_RunWindow(
+                start_obs=start_obs, end_obs=end_obs, start_asof=start_asof, end_asof=end_asof
+            ),
+            resume=_RunResume(
+                incremental=incremental,
+                requested_since_asof=since_asof,
+                effective_start_asof=effective_start_asof,
+                requested_since_run_id=since_run_id,
+            ),
+            outcome=_RunOutcome(
+                status=status,
+                rows_written=rows_written,
+                max_output_asof=max_output_asof,
+                started_utc=started_utc,
+                finished_utc=finished_utc,
+            ),
             node_count=1,
-            status=status,
-            started_utc=started_utc,
-            finished_utc=finished_utc,
         )
         return finished_utc
 

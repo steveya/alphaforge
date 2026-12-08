@@ -159,9 +159,9 @@ def test_gdpc1_release_graph_preserves_publication_when_metadata_fails(tmp_path,
         correction = _gdp_df().iloc[[5]].assign(value=115.0)
         pit.upsert_pit_observations(correction)
 
-        def fail_publication(**kwargs):
-            insert_run(**kwargs)
-            if kwargs["status"] == "success":
+        def fail_publication(*, outcome, **kwargs):
+            insert_run(outcome=outcome, **kwargs)
+            if outcome.status == "success":
                 assert pit.conn.execute(published_rows, params).fetchall() != previous
                 assert reader.execute(published_rows, params).fetchall() == previous
                 raise RuntimeError("injected metadata failure")

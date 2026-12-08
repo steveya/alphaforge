@@ -12,6 +12,13 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Pipeline and expression graph run history
+
+Existing run records remain readable with `list_pipeline_runs` and
+`list_expression_graph_runs`. A successful run ID still anchors incremental
+execution for the same pipeline or graph. Upgrading the run writers requires
+no migration of existing history.
+
 ### Recorded PIT replay and 1.0 acceptance
 
 Open a backed-up 0.1.0 store with the candidate and verify its existing

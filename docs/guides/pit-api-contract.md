@@ -189,6 +189,12 @@ and graph node counts in failed records describe completed or attempted work.
 Automatic incremental execution uses successful history, and `since_run_id`
 must reference a successful run of the same pipeline or graph.
 
+Pipeline and graph run history records the requested observation and as-of
+bounds, the requested resume cutoff and run ID, and the resolved effective
+start separately. `list_pipeline_runs` and `list_expression_graph_runs`
+return those timestamps in UTC. A successful run that publishes no rows
+records zero rows and has no output watermark.
+
 Use one writer for the local store. A competing-writer commit conflict can
 leave an initially empty run table unable to retain records on older DuckDB
 versions. Concurrent writers to the same store are outside this publication
