@@ -64,6 +64,11 @@ def test_materialize_persist_and_cache(dummy_ctx):
     assert f1.X.equals(f2.X)
 
 
+class MeanFitState(FitState):
+    def __init__(self, mean):
+        super().__init__("fixed-caller-id", {"mean": mean})
+
+
 class FittedMeanTemplate(CallCountingTemplate):
     name = "fitted_mean"
 
@@ -74,7 +79,7 @@ class FittedMeanTemplate(CallCountingTemplate):
             (dates >= fit_slice.start) & (dates <= fit_slice.end)
             & frame["entity_id"].isin(fit_slice.entities)
         ]
-        return FitState("fixed-caller-id", {"mean": selected["close"].mean()})
+        return MeanFitState(selected["close"].mean())
 
     def transform(self, ctx, params, slice, state):
         self.calls += 1
@@ -116,6 +121,7 @@ def test_materialization_cache_separates_training_slices(dummy_ctx):
         state_id = result.meta["fit_state_id"]
         assert state_id in lineage.nodes
         saved = pickle.loads(ctx.store.get_state(state_id))
+        assert isinstance(saved, MeanFitState)
         assert saved.state_id == "fixed-caller-id"
         assert saved.meta["mean"] == result.X.iloc[0, 0]
         state_ids.add(state_id)

@@ -34,6 +34,7 @@ class NowcastRecipe:
     version = "1"
 
     def fit(self, pit, spec):
+        assert pit.conn.execute("SELECT count(*) FROM pit_observations").fetchone() == (1,)
         training = pit.get_snapshot(spec.parameters["series"], spec.fit.through)
         assert training.index.tolist() == [utc("2024-09-30")]
         return FitState("gdp-mean", {"mean": float(training.mean())})
@@ -172,11 +173,15 @@ def test_replay_fails_closed(tmp_path, monkeypatch, failure):
         reader.build.assert_not_called()
 
 
-def test_capture_reads_committed_rows_and_preserves_empty_bounded_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("large_arrow_buffers", [False, True])
+def test_capture_reads_committed_rows_and_preserves_empty_bounded_history(
+    tmp_path, monkeypatch, large_arrow_buffers,
+):
     archive = DatasetReplayStore(tmp_path)
     with duckdb.connect(str(tmp_path / "live.duckdb")) as conn:
         pit = PITAccessor(conn)
         ingest_fixture(pit, monkeypatch, december_first="100")
+        conn.execute("SET arrow_large_buffer_size = ?", [large_arrow_buffers])
         conn.execute("BEGIN")
         conn.execute("UPDATE pit_observations SET value = 999")
         try:
@@ -214,3 +219,36 @@ def test_build_rejects_cutoffs_outside_capture_and_mismatched_recipe_version(tmp
     with pytest.raises(ReplayError, match="name or version"):
         archive.replay_dataset(pin, verifier)
     verifier.build.assert_not_called()
+
+
+def test_replay_preserves_categorical_schema(tmp_path, monkeypatch):
+    archive = DatasetReplayStore(tmp_path)
+
+    class CategoricalRecipe(NowcastRecipe):
+        def build(self, pit, spec, state):
+            panel = super().build(pit, spec, state)
+            return panel.assign(
+                rank=pd.Categorical([1, 2, 1, 2], categories=[2, 1], ordered=True),
+                regime=pd.Categorical(["fit", "test", "fit", "test"], ordered=True),
+                timestamp=panel["source_asof_utc"].astype("datetime64[s, UTC]"),
+            )
+
+    recipe = CategoricalRecipe()
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        ingest_fixture(pit, monkeypatch, december_first="100")
+        pin, original = archive.record_dataset(archive.capture_pit(pit, BOUNDS), SPEC, recipe)
+    pd.testing.assert_frame_equal(archive.replay_dataset(pin, recipe), original, check_exact=True)
+
+
+def test_record_rejects_columnless_output(tmp_path, monkeypatch):
+    archive = DatasetReplayStore(tmp_path)
+    recipe = Mock(wraps=NowcastRecipe())
+    recipe.name, recipe.version = "no-output-columns", "1"
+    recipe.build.return_value = pd.DataFrame(index=pd.RangeIndex(2))
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        ingest_fixture(pit, monkeypatch, december_first="100")
+        version = archive.capture_pit(pit, BOUNDS)
+    with pytest.raises(ReplayError, match="at least one"):
+        archive.record_dataset(version, SPEC, recipe)

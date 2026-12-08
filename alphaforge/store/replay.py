@@ -140,6 +140,8 @@ def _json_bytes(value: Any) -> bytes:
 
 
 def _output_table(frame: pd.DataFrame) -> pa.Table:
+    if not len(frame.columns):
+        raise ReplayError("Canonical replay output requires at least one column")
     if (
         not isinstance(frame.index, pd.RangeIndex) or frame.index.name is not None
         or not frame.index.equals(pd.RangeIndex(len(frame)))
@@ -186,6 +188,14 @@ def _fresh_pit(rows: pa.Table, *, bounds: PITReplayBounds | None = None) -> Iter
         yield pit
 
 
+def _build_output(
+    rows: pa.Table, bounds: PITReplayBounds, spec: ReplaySpec, recipe: ReplayRecipe, state: FitState,
+) -> tuple[pd.DataFrame, pa.Table]:
+    with _fresh_pit(rows, bounds=replace(bounds, through=spec.cutoffs[-1])) as evaluation:
+        output = recipe.build(evaluation, spec, state)
+    return output, _output_table(output)
+
+
 class DatasetReplayStore:
     """Publish and resolve verified pins in a local directory of immutable blobs."""
 
@@ -220,17 +230,31 @@ class DatasetReplayStore:
                 self._read(pin)
         return pin
 
-    def _publish_table(self, table: pa.Table) -> str:
+    def _publish_rows(self, table: pa.Table) -> str:
         buffer = pa.BufferOutputStream()
         pq.write_table(table, buffer)
         return self._publish(buffer.getvalue().to_pybytes())
 
-    def _table(self, pin: str) -> pa.Table:
+    def _read_rows(self, pin: str) -> pa.Table:
         payload = self._read(pin)
         try:
             return pq.read_table(io.BytesIO(payload))
         except (OSError, ValueError) as exc:
             raise ReplayError(f"Replay object {pin} is not a readable Parquet table") from exc
+
+    def _publish_output(self, table: pa.Table) -> str:
+        buffer = pa.BufferOutputStream()
+        with pa.ipc.new_stream(buffer, table.schema) as writer:
+            writer.write_table(table)
+        return self._publish(buffer.getvalue().to_pybytes())
+
+    def _read_output(self, pin: str) -> pa.Table:
+        payload = self._read(pin)
+        try:
+            with pa.ipc.open_stream(payload) as reader:
+                return reader.read_all()
+        except (OSError, ValueError) as exc:
+            raise ReplayError(f"Replay object {pin} is not a readable Arrow table") from exc
 
     def read_manifest(self, pin: str) -> dict[str, Any]:
         """Read verified JSON for a dataset, PIT version, or fit-state pin."""
@@ -256,16 +280,16 @@ class DatasetReplayStore:
                 f"SELECT {_PIT_COLUMNS} FROM {_PIT_TABLE} WHERE {_PIT_BOUNDS}"
                 " ORDER BY series_key, obs_date, asof_utc",
                 params=bounds._sql_parameters(),
-            ).arrow().read_all()
+            ).arrow().read_all().cast(_PIT_SCHEMA)
         return self._publish(_json_bytes({
             "kind": "pit", "manifest_version": 1, "capture_id": uuid4().hex,
-            "bounds": bounds._json(), "row_count": len(rows), "rows": self._publish_table(rows),
+            "bounds": bounds._json(), "row_count": len(rows), "rows": self._publish_rows(rows),
             "acquisition_ids": _acquisition_ids(rows),
         }))
 
     def _read_pit(self, pin: str) -> tuple[PITReplayBounds, pa.Table]:
         manifest = self._manifest(pin, "pit")
-        rows = self._table(manifest["rows"])
+        rows = self._read_rows(manifest["rows"])
         if len(rows) != manifest["row_count"]:
             raise ReplayError("Recorded PIT row count differs from the manifest")
         return PITReplayBounds(**manifest["bounds"]), rows
@@ -305,12 +329,10 @@ class DatasetReplayStore:
         })
         # Build with the serialized form that replay will use.
         fitted = FitState(**json.loads(state_payload)["state"])
-        with _fresh_pit(rows, bounds=replace(bounds, through=spec.cutoffs[-1])) as evaluation:
-            output = recipe.build(evaluation, ReplaySpec._from_json(scope["spec"]), fitted)
-        table = _output_table(output)
+        output, table = _build_output(rows, bounds, ReplaySpec._from_json(scope["spec"]), recipe, fitted)
         pin = self._publish(_json_bytes({
             "kind": "dataset", "manifest_version": 1, **scope,
-            "fit_state": self._publish(state_payload), "output": self._publish_table(table),
+            "fit_state": self._publish(state_payload), "output": self._publish_output(table),
             "output_schema": [(field.name, str(field.type)) for field in table.schema],
         }))
         return pin, output
@@ -326,9 +348,8 @@ class DatasetReplayStore:
         state = self._manifest(manifest["fit_state"], "fit_state")
         if any(state[key] != manifest[key] for key in ("pit_version", "recipe", "spec")):
             raise ReplayError("Fitted state scope differs from the dataset manifest")
-        expected = self._table(manifest["output"])
-        with _fresh_pit(rows, bounds=replace(bounds, through=spec.cutoffs[-1])) as evaluation:
-            output = recipe.build(evaluation, spec, FitState(**state["state"]))
-        if not _output_table(output).equals(expected):
+        expected = self._read_output(manifest["output"])
+        output, table = _build_output(rows, bounds, spec, recipe, FitState(**state["state"]))
+        if not table.equals(expected):
             raise ReplayError("Rebuilt dataset differs from the pinned canonical output")
         return output

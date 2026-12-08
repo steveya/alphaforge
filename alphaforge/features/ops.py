@@ -1,6 +1,5 @@
 import hashlib
 import pickle
-from dataclasses import replace
 from typing import List, Optional
 
 import pandas as pd
@@ -10,7 +9,7 @@ from ..store.cache import MaterializationPolicy
 from ..store.store import Store
 from .dag import LineageGraph
 from .frame import FeatureFrame
-from .realization import FeatureRealization
+from .realization import FeatureRealization, FitState
 from .template import FeatureTemplate, SliceSpec
 
 
@@ -62,7 +61,7 @@ def materialize(
     if st is not None:
         payload = pickle.dumps(st, protocol=pickle.HIGHEST_PROTOCOL)
         digest = hashlib.sha256(rid.encode() + b"\0" + payload).hexdigest()
-        art = store.put_state(replace(st, state_id=f"fit-v1-{digest}"), payload)
+        art = store.put_state(FitState(state_id=f"fit-v1-{digest}", meta=st.meta), payload)
         state_meta = {"fit_state_id": art.artifact_id}
         if lineage is not None:
             lineage.add(

@@ -53,8 +53,8 @@ version plus two methods:
   The supplied PIT store contains only the fit series and inclusive observation
   and availability bounds. Distinct training slices have distinct state pins,
   even when a caller reuses its state ID and the fitted values agree.
-- `build(pit, spec, state)` returns an ordered DataFrame with explicit,
-  unique string columns and a default row index. Use the supplied store and
+- `build(pit, spec, state)` returns an ordered DataFrame with at least one
+  column, unique string column names, and a default row index. Use the supplied store and
   apply each recorded decision cutoff when selecting releases. For a nowcast
   panel, `PITAccessor.build_snapshot_panel_long` can retain
   `source_obs_date` and `source_asof_utc` alongside the features. Put those
@@ -82,9 +82,10 @@ include empty results and gaps that already existed in the store. Legacy
 rows can carry unknown acquisition provenance.
 
 Files are addressed by the SHA-256 of their bytes. The resolver checks each
-referenced file before using it. Rebuild comparison uses the ordered Arrow
-table with explicit column names and types, values, and null positions.
-Parquet writer metadata and file bytes are independent of the comparison.
+referenced file before using it. The archive stores bounded PIT rows as
+Parquet and the reference output as Arrow IPC to preserve its exact types.
+Rebuild comparison uses the ordered Arrow table with column names and
+types, values, and null positions.
 A missing or altered file, wrong recipe version, or output mismatch raises
 `ReplayError`. The resolver uses only the local archive and creates no
 provider adapters. The recipe owns its computation and must use the
