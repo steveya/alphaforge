@@ -4,7 +4,7 @@ Status: active. Last synced with Linear on 2026-12-07.
 
 The release sequence builds on the [merged loader and PIT hardening](https://github.com/steveya/alphaforge/pull/14). The first tagged release establishes the supported load and ingestion workflows. The first major release makes a published dataset reproducible from pinned inputs.
 
-Next actionable ticket: [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for). Record acquisition identity and coverage. Reconcile the identity and clock fields with the narrow [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) handoff before freezing the format. Atomic PIT publication landed in [PR #20](https://github.com/steveya/alphaforge/pull/20). [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies) owns the distribution rename and dependency migration.
+Next actionable ticket: [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies). Rename the Python distribution and migrate downstream dependencies. The acquisition manifests landed in [PR #22](https://github.com/steveya/alphaforge/pull/22).
 
 ## 0.1 — Dependable loader and PIT workflows
 
@@ -15,7 +15,7 @@ Release parent [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-s
 | 1 | [ALP-44](https://linear.app/quant-macro/issue/ALP-44/installation-docs-point-users-to-the-verified-alphaforge-repository) | Installation docs: point users to the verified Alphaforge repository | Done | — |
 | 2 | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) | Public-web acquisition: preserve original availability across HTTP cache reads | Done | — |
 | 3 | [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together) | PIT publication: commit derived output and run status together | Done | — |
-| 4 | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for) | Acquisition manifests: record payload identity and coverage for supported loaders | Backlog | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) |
+| 4 | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for) | Acquisition manifests: record payload identity and coverage for supported loaders | Done | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) |
 | 5 | [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies) | Packaging: rename the distribution and migrate downstream dependencies | Backlog | [ALP-44](https://linear.app/quant-macro/issue/ALP-44/installation-docs-point-users-to-the-verified-alphaforge-repository) |
 | 6 | [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel) | Release 0.1: validate supported workflows from the installed wheel | Backlog | [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies), [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together) |
 
@@ -23,7 +23,7 @@ Run the [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate
 
 ## 1.0 — Pinned research replay
 
-Release parent [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-reproduce-published-research-from-pinned-data-and). Use compatible observation, provider availability, acquisition, and recorded store-version semantics. Review the minimal acquisition identity and clock fields in [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) before freezing the [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for) manifest schema. Contract design can proceed alongside 0.1.
+Release parent [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-reproduce-published-research-from-pinned-data-and). Use compatible observation, provider availability, acquisition, and recorded store-version semantics. The minimal identity and clock handoff from [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) informed the ALP-47 receipt format. ALP-50 continues with the full recorded-store and migration contract.
 
 | Order | Ticket | Work | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
