@@ -62,12 +62,17 @@ class PublicWebSourceBase:
         """Read payload and availability without bypassing a custom bytes reader."""
         client = self._http
         read_bytes = client.get_bytes
-        if isinstance(client, CachedHttpClient) and (
-            getattr(read_bytes, "__func__", None) is CachedHttpClient.get_bytes
-            or type(client).get_response is not CachedHttpClient.get_response
+        read_response = getattr(client, "get_response", None)
+        if callable(read_response) and (
+            not isinstance(client, CachedHttpClient)
+            or getattr(read_bytes, "__func__", None) is CachedHttpClient._default_get_bytes
+            or getattr(read_response, "__func__", None) is not CachedHttpClient._default_get_response
         ):
-            response = client.get_response(url=url, source=source, artifact_name=artifact_name, **kwargs)
-            return response.payload, pd.Timestamp(response.retrieved_at)
+            response = read_response(url=url, source=source, artifact_name=artifact_name, **kwargs)
+            retrieved_at = pd.Timestamp(response.retrieved_at)
+            if pd.isna(retrieved_at) or retrieved_at.tzinfo is None:
+                raise ValueError("HTTP acquisition requires a timezone-aware retrieval time")
+            return response.payload, retrieved_at.tz_convert("UTC")
 
         payload = read_bytes(url=url, source=source, artifact_name=artifact_name, **kwargs)
         return payload, self._now_utc()

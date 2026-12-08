@@ -8,8 +8,9 @@ Latest-only exports without release evidence use the original successful
 response time as a conservative availability bound. Cache hits keep that
 timestamp. A historical `Query.asof` before it excludes those rows. The
 source's observation dates still apply to `start` and `end`. An injected
-HTTP client that supplies only bytes falls back to the loader's time after
-the read.
+HTTP client can supply the payload and a timezone-aware retrieval time through
+`get_response(...)`. Clients that supply only bytes fall back to the loader's
+time after the read.
 
 These public-web loaders are part of the legacy/raw-loader `DataSource`
 surface. They remain supported because the public-web pack has not been fully

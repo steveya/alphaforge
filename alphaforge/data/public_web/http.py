@@ -138,6 +138,10 @@ class CachedHttpClient:
         self._write_cache_file(path, response)
         return response
 
+    # Preserve the built-in readers so source adapters can recognize overrides.
+    _default_get_bytes = get_bytes
+    _default_get_response = get_response
+
     @staticmethod
     def _read_cache_file(path: Path) -> HttpAcquisition | None:
         try:

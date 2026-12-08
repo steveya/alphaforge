@@ -407,6 +407,37 @@ def test_public_web_get_response_preserves_custom_bytes_reader(monkeypatch):
     ) == (b"custom response", now)
 
 
+def test_public_web_get_response_uses_an_explicit_custom_receipt():
+    class CustomClient:
+        def get_bytes(self, **kwargs):
+            pytest.fail("An explicit receipt is available")
+
+        def get_response(self, **kwargs):
+            return SimpleNamespace(
+                payload=b"custom response",
+                retrieved_at=datetime.fromisoformat("2025-01-03T22:00:00-05:00"),
+            )
+
+    source = _DummySource(http_client=CustomClient())
+    payload, retrieved_at = source._get_response(
+        url="https://example.org/export", source="example", artifact_name="data.csv",
+    )
+    assert payload == b"custom response"
+    assert retrieved_at.normalize() == pd.Timestamp("2025-01-04", tz="UTC")
+
+
+def test_public_web_get_response_rejects_custom_receipt_without_timezone():
+    class CustomClient(CachedHttpClient):
+        def get_response(self, **kwargs):
+            return SimpleNamespace(payload=b"unverified time", retrieved_at=datetime(2025, 1, 3))
+
+    source = _DummySource(http_client=CustomClient())
+    with pytest.raises(ValueError, match="timezone-aware retrieval time"):
+        source._get_response(
+            url="https://example.org/export", source="example", artifact_name="data.csv",
+        )
+
+
 def test_xlsx_sheet_selection_accepts_generators():
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:

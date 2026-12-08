@@ -5,8 +5,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphaforge.data.query import Query
-
 from .base import PublicWebSourceBase
 from .parsing import parse_csv_bytes, parse_html_tables, parse_xlsx_bytes
 from .utils import ensure_date_utc, first_existing, snake_case, to_float
