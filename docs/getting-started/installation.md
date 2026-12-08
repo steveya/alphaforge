@@ -6,7 +6,7 @@ With Python 3.10+ and Git, install the verified `steveya-alphaforge`
 distribution from `steveya/alphaforge`.
 
 ```bash
-python -m pip install "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@c2cf1e298d3f81c3d71ea903eb69e336165dfebe"
+python -m pip install "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@114554e60372da9cedf63767a14661afff3e1aa2"
 ```
 
 The import remains `alphaforge`. Check the installed version with
