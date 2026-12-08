@@ -30,12 +30,13 @@ from ._selection import (
     NormalizedReleasePolicy,
     ObservationSelection,
     PITCutoff,
-    PITObservationBounds,
     PITSelectionRequest,
     PITSelectionResult,
     ReleaseSelection,
     ResolvedSelection,
+    resolve_selection_bounds,
     select_release_rows,
+    snapshot_bounds_from_spec,
 )
 from ._selection_sql import duckdb_timestamp, read_selection_batch
 from .exceptions import (
@@ -788,9 +789,9 @@ class PITAccessor:
         """Read bounded PIT requests from a single committed store view."""
         return read_selection_batch(self.conn, self._resolve_selection_requests(requests))
 
-    @classmethod
+    @staticmethod
     def _resolve_selection_requests(
-        cls, requests: Sequence[PITSelectionRequest],
+        requests: Sequence[PITSelectionRequest],
     ) -> tuple[ResolvedSelection, ...]:
         resolved = []
         ids = set()
@@ -806,18 +807,7 @@ class PITAccessor:
                 raise PITContractError("PIT selection requires a cutoff and a supported observation mode.")
 
             spec = request.series
-            bounds = request.observation_bounds
-            has_references = spec.start_ref is not None or spec.end_ref is not None
-            if has_references and bounds is not None:
-                raise PITContractError("Specify either instant bounds or reference bounds.")
-            if bounds is None:
-                if spec.start_ref is None or spec.end_ref is None:
-                    raise PITContractError("PIT selection requires both observation bounds.")
-                start, end = cls._snapshot_bounds_from_spec(spec)
-                assert start is not None and end is not None
-                bounds = PITObservationBounds(start, end)
-            elif not isinstance(bounds, PITObservationBounds):
-                raise PITContractError("Instant bounds must be a PITObservationBounds value.")
+            bounds = resolve_selection_bounds(spec, request.observation_bounds)
             policy = normalize_release_selection_policy(spec.release_policy)
             resolved.append(ResolvedSelection(request, bounds, policy))
         return tuple(resolved)
@@ -1518,25 +1508,6 @@ class PITAccessor:
             }
         )
 
-    @classmethod
-    def _snapshot_bounds_from_spec(
-        cls,
-        spec: SnapshotSeriesSpec,
-    ) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
-        anchor = normalize_obs_date_anchor(spec.obs_date_anchor)
-        freq = normalize_ref_freq(spec.freq)
-
-        def _resolve(ref_value: object | None) -> pd.Timestamp | None:
-            if ref_value is None:
-                return None
-            return cls._resolve_ref_period(
-                ref_value,
-                freq=freq,
-                obs_date_anchor=anchor,
-            ).obs_date(anchor=anchor)
-
-        return _resolve(spec.start_ref), _resolve(spec.end_ref)
-
     def _snapshot_panel_rows_from_frame(
         self,
         spec: SnapshotSeriesSpec,
@@ -1586,7 +1557,7 @@ class PITAccessor:
         pieces: list[pd.DataFrame] = []
 
         for spec in normalized_specs:
-            start_obs, end_obs = self._snapshot_bounds_from_spec(spec)
+            start_obs, end_obs = snapshot_bounds_from_spec(spec)
             mode, _ = normalize_release_selection_policy(spec.release_policy)
             if mode == "latest":
                 latest_batches.setdefault((start_obs, end_obs), []).append(spec)

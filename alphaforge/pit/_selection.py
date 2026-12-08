@@ -7,6 +7,12 @@ from typing import Literal
 
 import pandas as pd
 
+from alphaforge.time.ref_period import (
+    coerce_ref_period,
+    normalize_obs_date_anchor,
+    normalize_ref_freq,
+)
+
 from .exceptions import PITContractError
 from .models import SnapshotSeriesSpec
 
@@ -24,14 +30,18 @@ def _utc_coordinate(value: pd.Timestamp, name: str) -> pd.Timestamp:
     return timestamp
 
 
+def _validate_cutoff_boundary(boundary: str) -> None:
+    if boundary not in {"inclusive", "exclusive"}:
+        raise PITContractError("PIT cutoff boundary must be 'inclusive' or 'exclusive'.")
+
+
 @dataclass(frozen=True)
 class PITCutoff:
     at: pd.Timestamp
     boundary: Literal["inclusive", "exclusive"] = "inclusive"
 
     def __post_init__(self) -> None:
-        if self.boundary not in {"inclusive", "exclusive"}:
-            raise PITContractError("PIT cutoff boundary must be 'inclusive' or 'exclusive'.")
+        _validate_cutoff_boundary(self.boundary)
         object.__setattr__(self, "at", _utc_coordinate(self.at, "PIT cutoff"))
 
 
@@ -67,6 +77,38 @@ class PITSelectionResult:
     rows: pd.DataFrame
     requests: pd.DataFrame
     pit_pin: str | None = None
+
+
+def snapshot_bounds_from_spec(spec: SnapshotSeriesSpec) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+    anchor = normalize_obs_date_anchor(spec.obs_date_anchor)
+    freq = normalize_ref_freq(spec.freq)
+
+    def resolve(ref_value: object | None) -> pd.Timestamp | None:
+        if ref_value is None:
+            return None
+        try:
+            period = coerce_ref_period(ref_value, freq=freq, obs_date_anchor=anchor)
+        except ValueError as exc:
+            raise PITContractError(str(exc)) from exc
+        return period.obs_date(anchor=anchor)
+
+    return resolve(spec.start_ref), resolve(spec.end_ref)
+
+
+def resolve_selection_bounds(
+    series: SnapshotSeriesSpec, bounds: PITObservationBounds | None,
+) -> PITObservationBounds:
+    if bounds is not None:
+        if series.start_ref is not None or series.end_ref is not None:
+            raise PITContractError("Specify either instant bounds or reference bounds.")
+        if not isinstance(bounds, PITObservationBounds):
+            raise PITContractError("Instant bounds must be a PITObservationBounds value.")
+        return bounds
+    if series.start_ref is None or series.end_ref is None:
+        raise PITContractError("PIT selection requires both observation bounds.")
+    start, end = snapshot_bounds_from_spec(series)
+    assert start is not None and end is not None
+    return PITObservationBounds(start, end)
 
 
 @dataclass(frozen=True)

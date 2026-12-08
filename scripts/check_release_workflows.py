@@ -12,6 +12,7 @@ TEST_FILES = (
     "tests/test_alfred_revisions.py",
     "tests/contracts/test_adapter_pit_ingestion_contract.py",
     "tests/contracts/test_dataset_replay.py",
+    "tests/contracts/test_pit_slice_workflow.py",
     "tests/test_fetch_result_ingestion.py",
     "tests/test_cftc_dtcc_adapter.py",
     "tests/public_web/test_dtcc_ppd.py",
