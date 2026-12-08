@@ -56,6 +56,35 @@ def test_eia_pages_month_end_range_and_uses_only_the_requested_value() -> None:
     assert client.params[1]["data[]"] == ["price"]
 
 
+def test_eia_cutoff_uses_retrieval_time_of_each_page(monkeypatch) -> None:
+    older = pd.Timestamp("2025-01-06T12:00Z")
+    newer = pd.Timestamp("2025-01-07T12:00Z")
+
+    class PagedClient:
+        def get_bytes(self, *, url, **kwargs):
+            offset = int(parse_qs(urlsplit(url).query).get("offset", [0])[0])
+            data = [{"period": "2020-01", "price": 50}, {"period": "2020-02", "price": 60}]
+            return json.dumps({"response": {"total": 2, "data": data[offset:offset + 1]}}).encode()
+
+    client = PagedClient()
+    source = EIADataSource(api_key="k", http_client=client, registry_entries=[{
+        "entity_id": "EIA:TEST", "route": "route", "params": {"frequency": "monthly", "data": ["price"]},
+    }])
+
+    def get_response(*, url, **kwargs):
+        offset = int(parse_qs(urlsplit(url).query).get("offset", [0])[0])
+        return client.get_bytes(url=url, **kwargs), (newer, older)[offset]
+
+    monkeypatch.setattr(source, "_get_response", get_response, raising=False)
+    monkeypatch.setattr(source, "_now_fn", lambda: newer)
+    selected = source.fetch(Query(source.TABLE, ["value"], entities=["EIA:TEST"], asof=older))
+    assert selected["value"].tolist() == [60]
+    assert selected["asof_utc"].tolist() == [older]
+    full = source.fetch(Query(source.TABLE, ["value"], entities=["EIA:TEST"], asof=newer))
+    assert full["value"].tolist() == [50, 60]
+    assert full["asof_utc"].tolist() == [newer, older]
+
+
 def test_eia_rejects_duplicate_observations_across_pages() -> None:
     class OverlappingPages:
         def get_bytes(self, *, url, **kwargs):

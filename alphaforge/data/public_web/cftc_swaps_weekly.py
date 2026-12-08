@@ -10,6 +10,7 @@ import pandas as pd
 from alphaforge.data.query import Query
 
 from .archive import (
+    ArchiveFetchPlanEntry,
     discover_archive_fetches,
     plan_archive_fetches,
     read_zip_members,
@@ -101,9 +102,9 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
             )
         ]
 
-    def _read_file(self, planned) -> list[pd.DataFrame]:
+    def _read_file(self, planned: ArchiveFetchPlanEntry) -> tuple[list[pd.DataFrame], pd.Timestamp]:
         path = urlparse(planned.url).path.lower()
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=planned.url,
             source="cftc_swaps_weekly",
             artifact_name=planned.artifact_name,
@@ -115,12 +116,15 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
         )
         if not members:
             raise ValueError("No supported swaps report table in archive")
-        return [
+        frames = [
             parse_csv_bytes(data) if name.lower().endswith(".csv") else parse_xlsx_bytes(data)
             for name, data in members
         ]
+        return frames, retrieved_at
 
-    def _to_long(self, frame: pd.DataFrame, report_name: str) -> pd.DataFrame:
+    def _to_long(
+        self, frame: pd.DataFrame, report_name: str, retrieved_at: pd.Timestamp,
+    ) -> pd.DataFrame:
         if frame.empty:
             return frame
 
@@ -204,7 +208,7 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
         release_dates = ensure_date_utc(coalesce_columns(frame, ["publication_date", "release_date"]))
         release_dates = release_dates.fillna(release_times.where(date_only).dt.normalize())
         date_availability = available_after_release_date(release_dates, timezone="America/New_York")
-        out["asof_utc"] = release_times.mask(date_only).fillna(date_availability).fillna(self._now_utc())
+        out["asof_utc"] = release_times.mask(date_only).fillna(date_availability).fillna(retrieved_at)
         return out
 
     def fetch(self, q: Query) -> pd.DataFrame:
@@ -213,8 +217,9 @@ class CFTCWeeklySwapsSource(PublicWebSourceBase):
         frames: list[pd.DataFrame] = []
         for planned in self._discover_file_urls(q):
             try:
-                for parsed in self._read_file(planned):
-                    long_df = self._to_long(parsed, planned.artifact_name)
+                parsed_frames, retrieved_at = self._read_file(planned)
+                for parsed in parsed_frames:
+                    long_df = self._to_long(parsed, planned.artifact_name, retrieved_at)
                     if not long_df.empty:
                         frames.append(long_df)
             except Exception as exc:

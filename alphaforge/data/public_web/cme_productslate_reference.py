@@ -57,7 +57,7 @@ class CMEProductSlateSource(TabularDocumentSourceBase):
             )
         }
 
-    def _download(self) -> pd.DataFrame:
+    def _download(self) -> tuple[pd.DataFrame, pd.Timestamp]:
         return self._read_csv_frame(
             url=self._csv_url,
             source="cme_productslate",
@@ -78,7 +78,7 @@ class CMEProductSlateSource(TabularDocumentSourceBase):
         self._require_table(q)
 
         schema = self._schema()
-        raw = self._download()
+        raw, available_at = self._download()
 
         out = pd.DataFrame()
         out["exchange"] = resolved_text_series(
@@ -107,9 +107,8 @@ class CMEProductSlateSource(TabularDocumentSourceBase):
         for optional_col in ["globex_symbol", "clearing_code", "mic"]:
             out[optional_col] = resolved_text_series(raw, [optional_col], default="")
 
-        now_utc = self._asof_utc(q)
-        out["date"] = now_utc.normalize()
-        out["asof_utc"] = now_utc
+        out["date"] = available_at.normalize()
+        out["asof_utc"] = available_at
         out["entity_id"] = out.apply(self._build_entity_id, axis=1)
 
         return self._finalize(out, q=q, schema=schema, sort_by=[])

@@ -119,12 +119,19 @@ class DTCCPPDSource(PublicWebSourceBase):
         }
 
     def _download_file(self, file_name: str, report_type: str, *, force: bool = False) -> bytes:
+        payload, _ = self._read_file_response(file_name, report_type, force=force)
+        return payload
+
+    def _read_file_response(
+        self, file_name: str, report_type: str, *, force: bool = False,
+    ) -> tuple[bytes, pd.Timestamp]:
         if self._artifact_provider is not None:
-            return self._artifact_provider(file_name)
+            payload = self._artifact_provider(file_name)
+            return payload, self._now_utc()
 
         path = "report/intraday" if report_type == "slice" else "report/cumulative"
         url = f"{self._api_base_url}/{path}/{self._jurisdiction_lower}/{file_name}"
-        return self._http.get_bytes(
+        return self._get_response(
             url=url,
             source="dtcc_ppd",
             artifact_name=file_name,
@@ -225,7 +232,7 @@ class DTCCPPDSource(PublicWebSourceBase):
 
         files = self._collect_report_files(start=start, end=end, table=table, force=force)
         for file_ref in files:
-            payload = self._download_file(
+            payload, retrieved_at = self._read_file_response(
                 file_ref["file_name"],
                 report_type=file_ref["report_type"],
                 force=force,
@@ -236,6 +243,7 @@ class DTCCPPDSource(PublicWebSourceBase):
                 raise ValueError(f"DTCC report {file_ref['file_name']} contains no CSV table")
             if not parsed.empty:
                 parsed["_dtcc_file_available_at"] = file_ref["dissem_dtm"]
+                parsed["_dtcc_file_retrieved_at"] = retrieved_at
                 parts.append(parsed)
         if not parts:
             return pd.DataFrame()
@@ -340,7 +348,8 @@ class DTCCPPDSource(PublicWebSourceBase):
             file_available_at,
         )
         out["_has_release_evidence"] = available_at.notna()
-        out["asof_utc"] = available_at.fillna(self._now_utc())
+        retrieved_at = ensure_utc(raw["_dtcc_file_retrieved_at"])
+        out["asof_utc"] = available_at.fillna(retrieved_at)
 
         asset_norm = (
             out["asset_class"]

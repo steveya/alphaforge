@@ -57,13 +57,13 @@ class BEADataSource(RegistryApiSourceBase):
         date = pd.to_datetime(f"{text[:4]}-{month:02d}", format="%Y-%m", errors="coerce", utc=True)
         return date + pd.offsets.MonthEnd(0) if pd.notna(date) else None
 
-    def _call(self, params: dict) -> dict:
+    def _call(self, params: dict) -> tuple[dict, pd.Timestamp]:
         query = {"UserID": self._api_key, "method": "GetData", **params}
         url = f"{self._api_url}?{urlencode(query, doseq=True)}"
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=url, source="bea", artifact_name=f"{params.get('TableName','bea')}.json"
         )
-        return json.loads(payload.decode("utf-8"))
+        return json.loads(payload.decode("utf-8")), retrieved_at
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
@@ -78,8 +78,7 @@ class BEADataSource(RegistryApiSourceBase):
         ):
             params = dict(config.get("params", {}))
             line_number = config.get("line_number", params.pop("LineNumber", None))
-            payload = self._call(params)
-            asof_utc = self._asof_utc(q)
+            payload, asof_utc = self._call(params)
             result = payload.get("BEAAPI", {}).get("Results")
             if not isinstance(result, dict) or "Error" in result:
                 raise ValueError("BEA request did not return observation data")

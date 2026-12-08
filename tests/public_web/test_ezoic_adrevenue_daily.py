@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from alphaforge.data.public_web.ezoic_adrevenue_daily import EzoicAdRevenueDailySource
+from alphaforge.data.public_web.http import CachedHttpClient
 from alphaforge.data.query import Query
 
 from ._fake_http import FakeHttpClient
@@ -54,6 +55,28 @@ def test_ezoic_reads_embedded_json_and_coalesces_record_aliases() -> None:
 
     assert result["date"].tolist() == list(pd.to_datetime(["2026-01-02", "2026-01-03"], utc=True))
     assert result["value"].tolist() == [101, 102]
+
+
+@pytest.mark.parametrize("url_type", ["data_url", "page_url"])
+def test_ezoic_cache_hit_preserves_original_cutoff(tmp_path, url_type) -> None:
+    export = tmp_path / "export"
+    payload = b'[{"date":"2026-01-02","value":101}]'
+    if url_type == "page_url":
+        payload = b"<script>window.__INITIAL_DATA__ = " + payload + b";</script>"
+    export.write_bytes(payload)
+    client = CachedHttpClient(cache_dir=tmp_path / "cache", cache_partition="flat")
+    source = EzoicAdRevenueDailySource(http_client=client, **{url_type: export.as_uri()})
+
+    first = source.fetch(Query(source.TABLE, []))
+    acquired_at = first["asof_utc"].iloc[0]
+    export.unlink()
+    source._now_fn = lambda: acquired_at + pd.Timedelta(hours=1)
+
+    cached = source.fetch(Query(source.TABLE, [], asof=acquired_at))
+    pd.testing.assert_frame_equal(cached, first)
+    assert source.fetch(
+        Query(source.TABLE, [], asof=acquired_at - pd.Timedelta(microseconds=1))
+    ).empty
 
 
 @pytest.mark.parametrize("conflicting", [False, True])

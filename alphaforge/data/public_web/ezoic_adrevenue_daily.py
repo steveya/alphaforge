@@ -71,34 +71,32 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
                     return records
         return []
 
-    def _load_records(self) -> list[dict[str, Any]]:
+    def _load_records(self) -> tuple[list[dict[str, Any]], pd.Timestamp]:
         if self._data_url:
-            payload = self._http.get_bytes(
+            payload, retrieved_at = self._get_response(
                 url=self._data_url,
                 source="ezoic_adrevenue_daily",
                 artifact_name=artifact_name_from_url(self._data_url, "adrevenue.json"),
             )
             parsed = json.loads(payload.decode())
-            if isinstance(parsed, list):
-                return self._coerce_records(parsed)
             if isinstance(parsed, dict):
-                return self._coerce_records(parsed.get("data")) or self._coerce_records(
-                    parsed.get("series")
-                )
-            return []
+                records = self._coerce_records(parsed.get("data")) or self._coerce_records(parsed.get("series"))
+            else:
+                records = self._coerce_records(parsed)
+            return records, retrieved_at
 
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=self._page_url,
             source="ezoic_adrevenue_daily",
             artifact_name=artifact_name_from_url(self._page_url, "adrevenue.html"),
         )
         html = payload.decode(errors="ignore")
-        return self._extract_records_from_html(html)
+        return self._extract_records_from_html(html), retrieved_at
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
 
-        records = self._load_records()
+        records, retrieved_at = self._load_records()
         schema = self._schema()
         if not records:
             return self._empty_frame(schema)
@@ -109,7 +107,7 @@ class EzoicAdRevenueDailySource(TabularDocumentSourceBase):
         out["value"] = to_float(coalesce_columns(frame, ["value", "index"]))
         out["region"] = resolved_text_series(frame, ["region"], default="global", case="lower")
         out["category"] = resolved_text_series(frame, ["category"], default="all", case="lower")
-        out["asof_utc"] = self._asof_utc(q)
+        out["asof_utc"] = retrieved_at
         out["entity_id"] = [
             make_entity_id("macro", "index", "adrevenue", region, "value", "ezoic")
             for region in out["region"]

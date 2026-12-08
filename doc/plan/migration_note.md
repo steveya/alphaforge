@@ -52,6 +52,20 @@ Each entry should include:
 - temporary compatibility path, if any
 - follow-up notes
 
+## 2026-12-07 — Public-web HTTP acquisition clock (ALP-45)
+
+- Built-in HTTP cache hits reuse the original UTC acquisition clock.
+  Latest-only fallbacks use the receipt of the response that supplied the row.
+  Explicit provider release timestamps and conservative release-date policies
+  still take precedence.
+- Legacy raw HTTP cache files and timestamp sidecars remain on disk. The first
+  request reacquires the response into a verified entry. A legacy cache alone
+  therefore cannot answer a historical cutoff after upgrading.
+- Custom HTTP clients can keep returning bytes. The loader uses the time after
+  their read as the availability fallback when they supply no receipt.
+- The [source operations guide](../../docs/guides/source-operations.md#public-web-http-cache)
+  describes refresh, partitioning, and the receipt API.
+
 ## Review remediation
 
 ### 2026-09-16 — adapter acquisition contracts (local, pending landing)

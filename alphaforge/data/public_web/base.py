@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -54,6 +55,27 @@ class PublicWebSourceBase:
         if now.tzinfo is None:
             return now.tz_localize("UTC")
         return now.tz_convert("UTC")
+
+    def _get_response(
+        self, *, url: str, source: str, artifact_name: str, **kwargs: Any
+    ) -> tuple[bytes, pd.Timestamp]:
+        """Read payload and availability without bypassing a custom bytes reader."""
+        client = self._http
+        read_bytes = client.get_bytes
+        read_response = getattr(client, "get_response", None)
+        if callable(read_response) and (
+            not isinstance(client, CachedHttpClient)
+            or getattr(read_bytes, "__func__", None) is CachedHttpClient._default_get_bytes
+            or getattr(read_response, "__func__", None) is not CachedHttpClient._default_get_response
+        ):
+            response = read_response(url=url, source=source, artifact_name=artifact_name, **kwargs)
+            retrieved_at = pd.Timestamp(response.retrieved_at)
+            if pd.isna(retrieved_at) or retrieved_at.tzinfo is None:
+                raise ValueError("HTTP acquisition requires a timezone-aware retrieval time")
+            return response.payload, retrieved_at.tz_convert("UTC")
+
+        payload = read_bytes(url=url, source=source, artifact_name=artifact_name, **kwargs)
+        return payload, self._now_utc()
 
     def _asof_utc(self, _query: Query) -> pd.Timestamp:
         """Conservative availability for current artifacts without release metadata."""

@@ -55,13 +55,12 @@ class EurexStatsDailySource(TabularDocumentSourceBase):
         self._require_table(q)
         schema = self._schema()
 
-        tables = self._read_html_tables(
+        tables, asof_utc = self._read_html_tables(
             url=self._stats_url,
             source="eurex_stats_daily",
             artifact_name=Path(self._stats_url.split("?")[0]).name or "market_stats.html",
         )
         rows: list[pd.DataFrame] = []
-        asof_utc = self._asof_utc(q)
         for table in candidate_tables(tables, any_of=("volume", "open_interest", "openinterest")):
             out = pd.DataFrame(index=table.index)
             out["date"] = resolved_date_series(

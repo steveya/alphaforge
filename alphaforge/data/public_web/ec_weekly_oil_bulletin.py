@@ -67,12 +67,11 @@ class ECWeeklyOilBulletinDataSource(TabularDocumentSourceBase):
 
         rows = []
         for url, tax_flag in self._discover_links():
-            payload = self._http.get_bytes(
+            payload, asof_utc = self._get_response(
                 url=url,
                 source="ec_oil_bulletin",
                 artifact_name=Path(url.split("?")[0]).name,
             )
-            asof_utc = self._asof_utc(q)
             frame = parse_xlsx_bytes(payload)
             value_columns = [c for c in frame.columns if "price" in c or "value" in c]
             if not value_columns:

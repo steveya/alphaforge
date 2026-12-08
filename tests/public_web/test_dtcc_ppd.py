@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from alphaforge.data.public_web.dtcc_ppd import DTCCPPDSource
+from alphaforge.data.public_web.http import CachedHttpClient
 from alphaforge.data.query import Query
 
 
@@ -200,6 +201,35 @@ def test_dtcc_force_refresh_reloads_http_metadata_and_archives() -> None:
 
     assert not source.fetch(query, force=True).empty
     assert calls == [("cumulative_CFTC_IR.json", True), ("cumulative_2026_01_02.zip", True)]
+
+
+def test_dtcc_uses_cached_report_clock_without_claiming_release_evidence(tmp_path) -> None:
+    api = tmp_path / "api"
+    report = api / "report" / "cumulative" / "cftc" / "cumulative_2026_01_02.zip"
+    report.parent.mkdir(parents=True)
+    with zipfile.ZipFile(report, "w") as zip_file:
+        zip_file.writestr(
+            "events.csv",
+            "execution_timestamp,currency,trade_id\n2026-01-02T14:30:00Z,USD,t1\n",
+        )
+    expected_bytes = report.read_bytes()
+    client = CachedHttpClient(cache_dir=tmp_path / "cache", cache_partition="flat")
+    source = DTCCPPDSource(
+        http_client=client, api_base_url=api.as_uri(), source_mode="cumulative", asset_codes=("IR",),
+        list_provider=lambda *_: [{"fileName": report.name}],
+    )
+
+    first = _fetch_daily(source)
+    acquired_at = first["asof_utc"].iloc[0]
+    report.unlink()
+    source._now_fn = lambda: acquired_at + pd.Timedelta(hours=1)
+
+    cached = _fetch_daily(source, asof=acquired_at)
+    pd.testing.assert_frame_equal(cached, first)
+    assert source._download_file(report.name, "cumulative") == expected_bytes
+    strict = Query(source.DAILY_TABLE, [], start="2026-01-02", end="2026-01-03", asof=acquired_at)
+    with pytest.raises(ValueError, match="release timestamp"):
+        source.fetch(strict, require_release_evidence=True)
 
 
 def test_dtcc_daily_late_reports_are_range_independent_and_cutoff_aware() -> None:

@@ -73,7 +73,7 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
         date_format = {"A": "%Y", "M": "%Y-%m", "D": "%Y-%m-%d"}.get(frequency)
         return bound.strftime(date_format) if date_format else None
 
-    def _call(self, cfg: dict, q: Query) -> pd.DataFrame:
+    def _call(self, cfg: dict, q: Query) -> tuple[pd.DataFrame, pd.Timestamp]:
         flow_ref = str(cfg.get("flowRef"))
         key = str(cfg.get("key"))
         frequency = key.split(".")[0]
@@ -85,17 +85,17 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
                 if formatted is not None:
                     params[name] = formatted
         url = f"{self._base_url}/{flow_ref}/{key}?{urlencode(params, doseq=True)}"
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=url,
             source="ecb_sdmx",
             artifact_name=f"{flow_ref}_{key.replace('.','_')}.csv",
         )
         text = payload.decode("utf-8-sig")
         if not text.strip():
-            return pd.DataFrame()
+            return pd.DataFrame(), retrieved_at
         frame = pd.read_csv(io.StringIO(text), dtype=str)
         frame.columns = [str(c).lower() for c in frame.columns]
-        return frame
+        return frame, retrieved_at
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
@@ -106,8 +106,7 @@ class ECBSDMXDataSource(RegistryApiSourceBase):
             q,
             error_message="ECBSDMXDataSource requires q.entities registry keys",
         ):
-            df = self._call(cfg, q)
-            asof_utc = self._asof_utc(q)
+            df, asof_utc = self._call(cfg, q)
             if "key" in df and df["key"].nunique() > 1:
                 raise ValueError(f"ECB entity {entity!r} must select one series")
             period_col = (

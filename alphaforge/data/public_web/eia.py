@@ -43,7 +43,7 @@ class EIADataSource(RegistryApiSourceBase):
             self.TABLE: single_value_schema(self.TABLE)
         }
 
-    def _call(self, config: dict, q: Query, *, value_column: str) -> list[dict]:
+    def _call(self, config: dict, q: Query, *, value_column: str) -> list[tuple[dict, pd.Timestamp]]:
         route = str(config.get("route", ""))
         params = dict(config.get("params", {}))
         params.pop("data", None)
@@ -64,18 +64,18 @@ class EIADataSource(RegistryApiSourceBase):
         params.setdefault("sort[0][column]", "period")
         params.setdefault("sort[0][direction]", "asc")
 
-        rows: list[dict] = []
+        rows: list[tuple[dict, pd.Timestamp]] = []
         offset = int(params.get("offset", 0))
         while True:
             url = f"{self._base_url}/{route}/data/?{urlencode(params, doseq=True)}"
-            payload = self._http.get_bytes(
+            payload, retrieved_at = self._get_response(
                 url=url, source="eia", artifact_name=f"{route.replace('/','_')}.json"
             )
             response = json.loads(payload.decode("utf-8")).get("response")
             if not isinstance(response, dict):
                 raise ValueError("EIA response is missing the data envelope")
             page = response.get("data", [])
-            rows.extend(page)
+            rows.extend((row, retrieved_at) for row in page)
             offset += len(page)
             total = response.get("total")
             if total is None or offset >= int(total):
@@ -116,15 +116,14 @@ class EIADataSource(RegistryApiSourceBase):
                 raise ValueError(f"EIA entity {entity!r} must select one data column")
             value_column = value_columns[0]
             provider_rows = self._call(cfg, q, value_column=value_column)
-            asof_utc = self._asof_utc(q)
-            series = {row["series"] for row in provider_rows if row.get("series") is not None}
+            series = {row["series"] for row, _ in provider_rows if row.get("series") is not None}
             if len(series) > 1:
                 raise ValueError(f"EIA entity {entity!r} must select one series")
             requested_series = params.get("facets[series][]")
             if isinstance(requested_series, str) and series - {requested_series}:
                 raise ValueError(f"EIA returned a different series for entity {entity!r}")
             observed_dates: set[pd.Timestamp] = set()
-            for row in provider_rows:
+            for row, asof_utc in provider_rows:
                 date = self._parse_date(str(row.get("period", "")))
                 if date is None or pd.isna(date):
                     continue

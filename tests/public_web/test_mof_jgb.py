@@ -51,6 +51,31 @@ def test_mof_jgb_fetch_combines_archive_and_current_history() -> None:
     assert result["10Y"].tolist() == [10, 10, 11]
 
 
+def test_mof_jgb_prefers_current_only_after_that_artifact_is_available(monkeypatch) -> None:
+    files = {
+        "jgb-cme-historical.csv": b"Date,1Y,2Y,5Y,10Y\n2020-01-06,1,2,5,10\n",
+        "jgbcme.csv": b"Date,1Y,2Y,5Y,10Y\n2020-01-06,2,3,6,11\n",
+    }
+    source = MOFJGBYieldCurveSource(http_client=FakeHttpClient({
+        "landing.html": b'<a href="jgb-cme-historical.csv">Historical</a>',
+        **files,
+    }))
+    archive_clock = pd.Timestamp("2026-01-07T12:00:00Z")
+    current_clock = pd.Timestamp("2026-01-08T12:00:00Z")
+
+    def csv_response(*, url, source, artifact_name):
+        acquired_at = current_clock if artifact_name == "jgbcme.csv" else archive_clock
+        return files[artifact_name], acquired_at
+
+    monkeypatch.setattr(source, "_get_response", csv_response, raising=False)
+    # An already acquired archive can cover a cutoff before the current CSV was acquired.
+    historical = source.fetch_wide(Query(source.TABLE, [], asof=archive_clock))
+    latest = source.fetch_wide(Query(source.TABLE, [], asof=current_clock))
+
+    assert historical["10Y"].tolist() == [10.]
+    assert latest["10Y"].tolist() == [11.]
+
+
 def test_mof_reports_failure_when_no_candidate_can_be_loaded() -> None:
     source = MOFJGBYieldCurveSource(http_client=FakeHttpClient({
         "jgbcme.csv": b"unrecognized,title\nnot,jgb-yields\n",

@@ -58,7 +58,7 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
             return date + pd.offsets.MonthEnd(0)
         return pd.to_datetime(text, errors="coerce", utc=True)
 
-    def _call(self, cfg: dict) -> dict:
+    def _call(self, cfg: dict) -> tuple[dict, pd.Timestamp]:
         params = dict(cfg.get("params", {}))
         params.setdefault("name", "data")
         params.setdefault("format", "json")
@@ -70,14 +70,14 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
             params["password"] = self._password
         params.setdefault("table", cfg.get("table_code", ""))
         url = f"{self._base_url}/{params.pop('name')}?{urlencode(params, doseq=True)}"
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=url,
             source="destatis",
             artifact_name=f"{cfg.get('table_code','table')}.json",
         )
-        return json.loads(payload.decode("utf-8", errors="ignore"))
+        return json.loads(payload.decode("utf-8", errors="ignore")), retrieved_at
 
-    def _tablefile(self, cfg: dict, q: Query) -> list[dict]:
+    def _tablefile(self, cfg: dict, q: Query) -> tuple[list[dict], pd.Timestamp]:
         table = cfg["table_code"]
         username = self._api_key or self._user
         if username is None or (not self._api_key and self._password is None):
@@ -98,7 +98,7 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
             params["startyear"] = q.start.year
         if q.end is not None:
             params["endyear"] = q.end.year
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=f"{self._base_url}/data/tablefile",
             source="destatis",
             artifact_name=f"{table}.zip",
@@ -137,7 +137,8 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
             raise ValueError(f"Destatis table {table} does not identify monthly observation dates")
         if periods.dropna().duplicated().any():
             raise ValueError(f"Destatis table {table} must select one value per month")
-        return pd.DataFrame({"time": periods, "value": frame["value"]}).to_dict("records")
+        records = pd.DataFrame({"time": periods, "value": frame["value"]}).to_dict("records")
+        return records, retrieved_at
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
@@ -149,11 +150,10 @@ class DestatisGenesisDataSource(RegistryApiSourceBase):
             error_message="DestatisGenesisDataSource requires q.entities registry keys",
         ):
             if cfg.get("endpoint") == "data/tablefile":
-                values = self._tablefile(cfg, q)
+                values, asof_utc = self._tablefile(cfg, q)
             else:
-                payload = self._call(cfg)
+                payload, asof_utc = self._call(cfg)
                 values = payload.get("Object", {}).get("Value", []) or payload.get("value", [])
-            asof_utc = self._asof_utc(q)
             for row in values:
                 period = row.get("time") or row.get("Zeit") or row.get("period")
                 date = self._parse_period(str(period))

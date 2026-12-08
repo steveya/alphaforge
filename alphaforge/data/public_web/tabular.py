@@ -5,8 +5,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphaforge.data.query import Query
-
 from .base import PublicWebSourceBase
 from .parsing import parse_csv_bytes, parse_html_tables, parse_xlsx_bytes
 from .utils import ensure_date_utc, first_existing, snake_case, to_float
@@ -110,13 +108,13 @@ class TabularDocumentSourceBase(PublicWebSourceBase):
         url: str,
         source: str,
         artifact_name: str,
-    ) -> list[pd.DataFrame]:
-        payload = self._http.get_bytes(
+    ) -> tuple[list[pd.DataFrame], pd.Timestamp]:
+        payload, available_at = self._get_response(
             url=url,
             source=source,
             artifact_name=artifact_name,
         )
-        return parse_html_tables(payload)
+        return parse_html_tables(payload), available_at
 
     def _read_xlsx_frame(
         self,
@@ -139,13 +137,10 @@ class TabularDocumentSourceBase(PublicWebSourceBase):
         source: str,
         artifact_name: str,
         dtype: type[str] | None = None,
-    ) -> pd.DataFrame:
-        payload = self._http.get_bytes(
+    ) -> tuple[pd.DataFrame, pd.Timestamp]:
+        payload, available_at = self._get_response(
             url=url,
             source=source,
             artifact_name=artifact_name,
         )
-        return parse_csv_bytes(payload, dtype=dtype)
-
-    def _snapshot_date(self, q: Query) -> pd.Timestamp:
-        return self._asof_utc(q).normalize()
+        return parse_csv_bytes(payload, dtype=dtype), available_at
