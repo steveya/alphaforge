@@ -69,7 +69,7 @@ The queued cleanup tickets own any migration or removal.
 | Ticket | Evidence and next migration boundary |
 | --- | --- |
 | ALP-23 | The four commits showed no direct imports of the two old temporal modules. Keep the compatibility paths until the separate removal checks cover old imports and canonical time APIs. |
-| ALP-24 | The named commits showed no direct use of the bridge class. Nowcast still exports and uses the legacy `FREDALFREDAdapter` in `nowcast_data/pit/adapters/fred.py` and `nowcast_data/pit/api.py`. Verify migration of legacy PIT adapter callers before retiring the bridge. |
+| ALP-24 | The named commits showed no direct use of the bridge class. Nowcast still exports and uses the legacy `FREDALFREDAdapter` in `nowcast_data/pit/adapters/fred.py` and `nowcast_data/pit/api.py`. Positioning's COT and DTCC adapters subclass `PITAdapter` and are used by its archiver. Verify migration of those legacy PIT adapter callers before retiring the bridge. |
 | ALP-25 | Volatility uses `DataContext.sources` in `volatility_forecast/pipeline.py` and `fetch_panel` in `volatility_forecast/market_data.py`. Retire these only after the loading paths migrate and the feature/target checks pass. |
 | ALP-26 | Positioning writes with the explicit `"coerce"` policy, and the named consumers showed no direct boolean PIT upsert calls. The library's own ingestion and compatibility tests still exercise booleans. Migrate remaining callers before changing the public policy type. |
 | ALP-27 | The named commits showed no direct use of the two old ref-method names. Alphaforge's typed queries and legacy adapter layer share those implementations. The cleanup must preserve their behavior through the typed and adapter entry points. |

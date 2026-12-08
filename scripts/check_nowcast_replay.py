@@ -40,6 +40,12 @@ CUTOFFS = (pd.Timestamp("2024-12-06T00:00:00Z"), pd.Timestamp("2025-01-11T00:00:
 START, END = date(2024, 4, 1), date(2024, 11, 1)
 RAW_THROUGH = date(2025, 1, 10)
 EXPORTS = ("data_raw.parquet", "data_tf.parquet", "vintages.parquet")
+OBSERVATIONS = (
+    ("gdpc1", pd.Timestamp("2024-04-01", tz="UTC")),
+    ("gdpc1", pd.Timestamp("2024-07-01", tz="UTC")),
+    ("unrate", pd.Timestamp("2024-10-01", tz="UTC")),
+    ("unrate", pd.Timestamp("2024-11-01", tz="UTC")),
+)
 BOUNDS = PITReplayBounds(
     ("unrate", "gdpc1"), pd.Timestamp(START, tz="UTC"),
     pd.Timestamp(END, tz="UTC"), CUTOFFS[-1],
@@ -86,8 +92,9 @@ def ingest(pit: PITAccessor, *, corrected: bool) -> None:
     def provider_response(_client, url, params):
         require(url.endswith("/series/observations"), "Expected a revision-period request")
         require(
-            (params["observation_start"], params["observation_end"], params["realtime_end"],
-             params["output_type"]) == (str(START), str(END), str(RAW_THROUGH), "1"),
+            (params["observation_start"], params["observation_end"], params["realtime_start"],
+             params["realtime_end"], params["output_type"])
+            == (str(START), str(END), "1776-07-04", str(RAW_THROUGH), "1"),
             "Provider request bounds or output type changed",
         )
         offset = int(params.get("offset", 0))
@@ -120,23 +127,24 @@ def check_effective_releases(pit: PITAccessor) -> list[list[str]]:
         (CUTOFFS[0], CUTOFFS[1] - pd.Timedelta(microseconds=1), CUTOFFS[1])
     ]
     pd.testing.assert_frame_equal(first, before_second, check_exact=True)
-    release_clocks = [first["source_asof_utc"].tolist(), second["source_asof_utc"].tolist()]
-    require(
-        release_clocks == [[CUTOFFS[0]] * 4, [CUTOFFS[0], CUTOFFS[1], CUTOFFS[0], CUTOFFS[1]]],
-        "Incorrect effective release identity in selected history",
-    )
+    expected_clocks = [[CUTOFFS[0]] * 4, [CUTOFFS[0], CUTOFFS[1], CUTOFFS[0], CUTOFFS[1]]]
+    for frame, clocks in zip((first, second), expected_clocks, strict=True):
+        expected = [(key, obs, clock) for (key, obs), clock in zip(OBSERVATIONS, clocks, strict=True)]
+        actual = list(frame[["series_key", "obs_date", "source_asof_utc"]].itertuples(index=False, name=None))
+        require(actual == expected, "Incorrect selected observation identity or effective release")
     rows = pit.conn.execute(
         """
-        SELECT asof_utc, json_extract_string(meta_json, '$.source_meta.realtime_start')
+        SELECT series_key, obs_date, asof_utc,
+            json_extract_string(meta_json, '$.source_meta.realtime_start')
         FROM pit_observations ORDER BY asof_utc, series_key, obs_date
         """
     ).fetchall()
-    labels = [(pd.Timestamp(asof, tz="UTC"), label) for asof, label in rows]
-    require(
-        labels == [(CUTOFFS[0], "2024-12-05")] * 4 + [(CUTOFFS[1], "2025-01-10")] * 2,
-        "Provider vintage dates did not survive promotion to PIT",
-    )
-    return [[clock.isoformat() for clock in clocks] for clocks in release_clocks]
+    labels = [(key, pd.Timestamp(obs, tz="UTC"), pd.Timestamp(asof, tz="UTC"), label)
+              for key, obs, asof, label in rows]
+    expected_labels = [(key, obs, CUTOFFS[0], "2024-12-05") for key, obs in OBSERVATIONS]
+    expected_labels.extend((key, obs, CUTOFFS[1], "2025-01-10") for key, obs in OBSERVATIONS[1::2])
+    require(labels == expected_labels, "Provider vintage dates or their observation identities changed")
+    return [[clock.isoformat() for clock in clocks] for clocks in expected_clocks]
 
 
 def expected_panels(*, monthly_at_first: float) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -154,8 +162,15 @@ def expected_panels(*, monthly_at_first: float) -> tuple[pd.DataFrame, pd.DataFr
     return raw, transformed
 
 
+def utc_microseconds(dates: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    require(str(dates.tz) == "UTC", "Benchmark timestamps must be stored in UTC")
+    normalized = dates.as_unit("us")
+    require(normalized.as_unit(dates.unit).equals(dates), "Benchmark changed sub-microsecond timestamps")
+    return normalized
+
+
 def normalize_index(frame: pd.DataFrame) -> pd.DataFrame:
-    return frame.set_axis(frame.index.set_levels([level.as_unit("us") for level in frame.index.levels]))
+    return frame.set_axis(frame.index.set_levels([utc_microseconds(level) for level in frame.index.levels]))
 
 
 class BenchmarkRecipe:
@@ -180,7 +195,11 @@ class BenchmarkRecipe:
         check_effective_releases(pit)
         pit_builder.build_and_export_benchmark_pit(ctx, list(SERIES), self.output, start=START, end=END)
         vintages = pd.read_parquet(self.output / "vintages.parquet")
-        require(list(vintages) == ["asof_date"] and vintages.asof_date.tolist() == list(CUTOFFS), "Unexpected benchmark vintages")
+        require(list(vintages) == ["asof_date"], "Unexpected benchmark vintages schema")
+        require(isinstance(vintages["asof_date"].dtype, pd.DatetimeTZDtype),
+                "Benchmark vintages must store a timezone-aware timestamp column")
+        require(utc_microseconds(pd.DatetimeIndex(vintages["asof_date"])).tolist() == list(CUTOFFS),
+                "Unexpected benchmark vintages")
         raw = pd.read_parquet(self.output / "data_raw.parquet")
         transformed = pd.read_parquet(self.output / "data_tf.parquet")
         expected_raw, expected_tf = expected_panels(monthly_at_first=5.5 if self.corrected else 5.0)
@@ -205,7 +224,8 @@ def run_benchmark(root: Path, working_store: Path) -> dict:
         ingest(pit, corrected=True)
         current_version = archive.capture_pit(pit, BOUNDS)
         corrected_recipe = BenchmarkRecipe(root / "current", corrected=True)
-        current = corrected_recipe.build(pit, SPEC, corrected_recipe.fit(pit, SPEC))
+        current_state = corrected_recipe.fit(pit, SPEC)
+        current = corrected_recipe.build(pit, SPEC, current_state)
         require(original_version != current_version, "Correction did not change the recorded PIT version")
         require(not current.equals(original), "Current build did not see the correction")
 
@@ -243,6 +263,7 @@ def run_benchmark(root: Path, working_store: Path) -> dict:
         "dataset_pin": pin, "pit_version": original_version, "current_pit_version": current_version,
         "fit_state_pin": manifest["fit_state"], "manifest": manifest,
         "fit_state": fit["state"], "pit_manifest": pit_manifest,
+        "current_fit_state": {"state_id": current_state.state_id, "meta": current_state.meta},
         "selected_effective_releases": release_clocks, "benchmark_rows": len(original),
         "parquet_sha256": {
             phase: {name: hashlib.sha256((root / phase / name).read_bytes()).hexdigest() for name in EXPORTS}
