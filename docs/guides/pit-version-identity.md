@@ -4,7 +4,8 @@ This is the 1.0 design contract for versioned inputs. Alphaforge 0.1 already
 implements availability cutoffs, acquisition receipts, and mutable PIT
 upserts. Bounded recorded row snapshots and fitted state can now be retained
 and resolved by [pinned dataset replay](pit-dataset-replay.md). The golden
-scenarios below specify the wider versioning contract.
+scenarios below specify the wider versioning contract. The initial recorded
+history path supports exact committed IDs for a bounded local DuckDB lineage.
 
 ## Time and identity
 
@@ -146,6 +147,49 @@ including any retroactive corrections.
 
 Restore a verified copy in a separate local store to query a retained
 DuckDB image through the current `PITAccessor`, which initializes its schema.
+
+## Exact committed history
+
+Adopt a verified bounded PIT pin with `PITRecordedHistory(path)`. Adoption is
+sequence zero and preserves retained legacy rows, gaps, and unknown lineage.
+Use a dedicated DuckDB file for each lineage. Each accepted application
+writes one bounded snapshot with its provenance and commit identity in one
+transaction. Keep the scope small because the first implementation retains a
+complete bounded row image per commit.
+
+```python
+from alphaforge import PITRecordedHistory
+
+history = PITRecordedHistory("research-history.duckdb")
+initial = history.adopt(archive, pit_pin)
+accepted = history.apply(acquired_revisions, previous_version=initial.version_id)
+before = history.select_slices(initial.version_id, requests)
+after = history.select_slices(accepted.version_id, requests)
+```
+
+Apply one nonempty series of complete, exact-timestamp release revisions
+with one acquisition manifest. A new application names the expected head
+commit. Accepting a correction retains the old and new states and uses the
+previous commit as supersession evidence. The release clock, source identity,
+and provider revision identifier must agree for a replaced row. A legacy row
+with unknown release identity can be replayed from the baseline. Replacing
+it requires additional identity evidence outside this path. A matching
+retry with its original expected predecessor returns the already accepted
+commit. Disjoint slices of one receipt can be applied independently.
+Overlapping reapplications and reapplications of a receipt already present
+at baseline adoption fail explicitly. The adopted pin defines the fixed
+series, observation window, and effective release ceiling for that lineage.
+
+Use `list_versions(start_sequence=..., end_sequence=...)` for an inclusive
+sequence interval. `select_slices` verifies the exact ID, scope, and chain
+back to the adopted baseline, then
+returns the identity as `recorded_version`. Save that ID with research
+results. A clean reader needs the retained lineage database and the
+request, even after the source or original archive becomes unavailable.
+Use one writer per lineage. Readers on separate connections in the same
+process see committed snapshots. Use a closed copy of the database for
+offline replay. The commit sequence gives recorded ordering. Selection
+by wall-clock time requires separate evidence of reader visibility.
 
 ## Golden scenarios
 

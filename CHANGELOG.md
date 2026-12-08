@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added exact committed-version selection for a bounded local PIT lineage with verified replay baselines.
+
 - Added request constructors for fixed-window snapshots, exact-observation histories, and elapsed maturity grids.
 - Added bounded point-in-time slice batches from a committed DuckDB view or a verified replay pin, with per-request outcomes and source lineage.
 - Fixed staleness filling to preserve off-grid predecessors and their actual source dates. Added PIT alignment that preserves release lineage and explicit missing rows.

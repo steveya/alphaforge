@@ -12,6 +12,13 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Bounded recorded history
+
+Start each lineage from a verified bounded PIT replay pin. Adoption
+retains the rows and provenance present at capture. Use the returned
+commit IDs in research recipes that need to reproduce accepted corrections.
+See [the supported ingestion scope](pit-version-identity.md#exact-committed-history).
+
 ### Slice request constructors
 
 The snapshot, observation-history and maturity helpers compile typed requests

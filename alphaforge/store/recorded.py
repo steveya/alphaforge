@@ -17,6 +17,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from ..data.acquisition import AcquisitionManifest
 from ..data.types import FetchResult
 from ..pit._selection import PITSelectionRequest, PITSelectionResult, RecordedStoreVersion
 from ..pit.accessor import PITAccessor, _pit_write_transaction
@@ -26,6 +27,7 @@ from .replay import (
     DatasetReplayStore,
     PITReplayBounds,
     ReplayError,
+    _acquisition_ids,
     _capture_rows,
     _fresh_pit,
     _json_bytes,
@@ -39,12 +41,12 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
     sequence BIGINT PRIMARY KEY,
     version_id VARCHAR NOT NULL UNIQUE,
     manifest BLOB NOT NULL,
-    rows BLOB NOT NULL,
-    application_key VARCHAR UNIQUE
+    rows BLOB NOT NULL
 )
 """
 _VERSION_METADATA = "sequence, version_id, manifest"
 _VERSION_FIELDS = f"{_VERSION_METADATA}, rows"
+_MAX_SEQUENCE = (1 << 63) - 1
 
 
 def _digest(data: bytes) -> str:
@@ -64,16 +66,8 @@ class _VersionRecord:
     @classmethod
     def read(cls, row: tuple[int, str, bytes, bytes]) -> _VersionRecord:
         sequence, version_id, document, data = row
-        if _digest(document) != version_id:
-            raise ReplayError("Recorded version manifest failed digest verification")
-        try:
-            manifest = json.loads(document)
-            lineage_id = manifest["lineage_id"]
-            if manifest["format_version"] != 1 or manifest["sequence"] != sequence or not lineage_id:
-                raise ValueError("invalid recorded version metadata")
-        except (ValueError, KeyError, TypeError) as exc:
-            raise ReplayError("Invalid recorded version manifest") from exc
-        return cls(RecordedStoreVersion(lineage_id, version_id, sequence), manifest, data)
+        version, manifest = _read_manifest((sequence, version_id, document))
+        return cls(version, manifest, data)
 
     @property
     def bounds(self) -> PITReplayBounds:
@@ -88,11 +82,89 @@ class _VersionRecord:
             raise ReplayError("Recorded version rows are unreadable") from exc
 
 
+def _read_manifest(row: tuple[int, str, bytes]) -> tuple[RecordedStoreVersion, dict[str, Any]]:
+    sequence, version_id, document = row
+    if _digest(document) != version_id:
+        raise ReplayError("Recorded version manifest failed digest verification")
+    try:
+        manifest = json.loads(document)
+        lineage_id = manifest["lineage_id"]
+        previous = manifest["previous_version"]
+        if (
+            manifest["format_version"] != 1 or manifest["sequence"] != sequence
+            or not isinstance(lineage_id, str) or not lineage_id
+            or not _is_digest(manifest["baseline_pin"])
+            or not _is_digest(manifest["rows_sha256"])
+            or (previous is not None if sequence == 0 else not _is_digest(previous))
+        ):
+            raise ValueError("invalid recorded version metadata")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ReplayError("Invalid recorded version manifest") from exc
+    return RecordedStoreVersion(lineage_id, version_id, sequence), manifest
+
+
+def _require_lineage(
+    record: tuple[RecordedStoreVersion, dict[str, Any]], root: tuple[RecordedStoreVersion, dict[str, Any]],
+) -> None:
+    version, manifest = record
+    initial, baseline = root
+    if (
+        version.lineage_id != initial.lineage_id
+        or manifest["baseline_pin"] != baseline["baseline_pin"]
+        or manifest["bounds"] != baseline["bounds"]
+    ):
+        raise ReplayError("Recorded version does not belong to this lineage")
+
+
+def _verified_history(
+    conn: duckdb.DuckDBPyConnection, through: int = _MAX_SEQUENCE,
+) -> tuple[tuple[RecordedStoreVersion, dict[str, Any]], ...]:
+    try:
+        rows = conn.execute(
+            f"SELECT {_VERSION_METADATA} FROM {_TABLE} WHERE sequence <= ? ORDER BY sequence", [through],
+        ).fetchall()
+    except duckdb.CatalogException as exc:
+        raise ReplayError("Recorded PIT history is unavailable") from exc
+    if not rows or rows[0][0] != 0:
+        raise ReplayError("Recorded PIT lineage baseline is unavailable")
+
+    chain: list[tuple[RecordedStoreVersion, dict[str, Any]]] = []
+    predecessor = None
+    for sequence, row in enumerate(rows):
+        record = _read_manifest(row)
+        version, manifest = record
+        if chain:
+            _require_lineage(record, chain[0])
+        if version.sequence != sequence or manifest["previous_version"] != predecessor:
+            raise ReplayError("Recorded version predecessor is unavailable or divergent")
+        predecessor = version.version_id
+        chain.append(record)
+    return tuple(chain)
+
+
+def _read_version(conn: duckdb.DuckDBPyConnection, version_id: str) -> _VersionRecord:
+    try:
+        rows = conn.execute(
+            f"SELECT {_VERSION_FIELDS} FROM {_TABLE} WHERE version_id = ?", [version_id],
+        ).fetchall()
+    except duckdb.CatalogException as exc:
+        raise ReplayError("Recorded PIT history is unavailable") from exc
+    if not rows:
+        raise ReplayError(f"Recorded version {version_id} is unavailable")
+    return _VersionRecord.read(rows[0])
+
+
 @dataclass(frozen=True)
 class _Application:
     key: str
     fingerprint: str
     frame: pd.DataFrame
+    receipt: AcquisitionManifest
+    cells: tuple[tuple[str, str, str], ...]
+
+    @property
+    def receipt_digest(self) -> str:
+        return _digest(_json_bytes(self.receipt.to_dict()))
 
 
 def _prepare_application(result: FetchResult, mapping: Mapping[str, str] | None) -> _Application:
@@ -114,6 +186,7 @@ def _prepare_application(result: FetchResult, mapping: Mapping[str, str] | None)
     ):
         raise PITContractError("Acquisition manifest conflicts with the release-backed input.")
     frame = _prepare_fetch_result(result, series_key_map=mapping)
+    _utc(manifest.acquired_at_utc)
     if frame.empty or frame["series_key"].nunique() != 1:
         raise PITContractError("Recorded PIT ingestion requires a nonempty single-series slice.")
     original = result.data["series_key"].iloc[0]
@@ -131,7 +204,7 @@ def _prepare_application(result: FetchResult, mapping: Mapping[str, str] | None)
     keys = []
     evidence = []
     for row in frame.sort_values(["obs_date", "asof_utc"]).to_dict(orient="records"):
-        key = [row["series_key"], row["obs_date"].isoformat(), row["asof_utc"].isoformat()]
+        key = row["series_key"], row["obs_date"].isoformat(), row["asof_utc"].isoformat()
         keys.append(key)
         release = row.get("release_time_utc")
         if pd.notna(release) and _utc(release) != row["asof_utc"]:
@@ -147,20 +220,33 @@ def _prepare_application(result: FetchResult, mapping: Mapping[str, str] | None)
     if frame.duplicated(["series_key", "obs_date", "asof_utc"]).any():
         raise PITContractError("Multiple logical releases use the same durable key.")
     identity = _digest(_json_bytes({"acquisition_id": manifest.acquisition_id, "cells": keys, "entity": original}))
-    fingerprint = _digest(_json_bytes({"receipt": manifest.to_dict(), "cells": evidence}))
-    return _Application(identity, fingerprint, frame)
+    fingerprint = _digest(_json_bytes(evidence))
+    return _Application(
+        identity, fingerprint, frame.drop(columns=["ingested_utc"], errors="ignore"), manifest, tuple(keys),
+    )
 
 
-def _logical_release(raw: str | None, revision: str | None) -> tuple[str, ...] | None:
+def _logical_release(
+    raw: str | None, revision: str | None, effective: pd.Timestamp, original: pd.Timestamp | None,
+) -> tuple[str, ...] | None:
     try:
         info = json.loads(raw or "")["fetch_result"]
-        if (info["availability_basis"], info["availability_precision"]) != ("release", "timestamp"):
+        if (
+            (info["availability_basis"], info["availability_precision"]) != ("release", "timestamp")
+            or len(info["acquisitions"]) != 1
+            or _utc(info["source_asof_utc"]) != effective
+            or (original is not None and original != effective)
+        ):
             return None
         manifest = info["acquisitions"][0]["manifest"]
-        return (
-            info["source"], info["dataset"], info["original_series_key"], manifest["configured_source_id"],
-            _utc(info["source_asof_utc"]).isoformat(), revision or "",
-        )
+        if (
+            (manifest["source"], manifest["dataset"]) != (info["source"], info["dataset"])
+            or not manifest["configured_source_id"]
+            or not manifest["acquisition_id"]
+            or not _is_digest(manifest["payload_sha256"])
+        ):
+            return None
+        return info["source"], info["dataset"], info["original_series_key"], manifest["configured_source_id"], revision or ""
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
         return None
 
@@ -170,20 +256,51 @@ def _check_projection(rows: pa.Table, incoming: pd.DataFrame) -> None:
     existing = {}
     source_bindings = set()
     for row in rows.filter(pc.equal(rows["series_key"], target)).to_pylist():
-        identity = _logical_release(row["meta_json"], row["revision_id"])
         cell = pd.Timestamp(row["obs_date"], tz="UTC"), pd.Timestamp(row["asof_utc"], tz="UTC")
+        release_time = row["release_time_utc"]
+        original = None if release_time is None else pd.Timestamp(release_time, tz="UTC")
+        identity = _logical_release(row["meta_json"], row["revision_id"], cell[1], original)
         existing[cell] = identity
         if identity is not None:
             source_bindings.add(identity[:4])
     for row in incoming.itertuples(index=False):
         revision = getattr(row, "revision_id", None)
-        identity = _logical_release(row.meta_json, None if pd.isna(revision) else str(revision))
-        assert identity is not None
         cell = row.obs_date, row.asof_utc
+        # The application validator has already checked its raw release clock.
+        identity = _logical_release(row.meta_json, None if pd.isna(revision) else str(revision), cell[1], None)
+        assert identity is not None
         if (source_bindings and source_bindings != {identity[:4]}) or (
             cell in existing and existing[cell] != identity
         ):
             raise PITContractError("Cannot replace a distinct or unverified logical release at the durable key.")
+
+
+def _accepted_application(
+    conn: duckdb.DuckDBPyConnection,
+    application: _Application,
+    previous_version: str,
+    history: Sequence[tuple[RecordedStoreVersion, dict[str, Any]]],
+) -> RecordedStoreVersion | None:
+    acquisition_id = application.receipt.acquisition_id
+    if acquisition_id in history[0][1]["baseline_acquisition_ids"]:
+        raise ReplayError("This acquisition is already represented by the adopted baseline")
+    receipt_digest = application.receipt_digest
+    applied_cells: set[tuple[str, ...]] = set()
+    for version, manifest in history[1:]:
+        accepted = manifest["application"]
+        if accepted["acquisition_id"] != acquisition_id:
+            continue
+        if accepted["receipt_sha256"] != receipt_digest:
+            raise ReplayError("Recorded acquisition evidence conflicts with the accepted receipt")
+        if accepted["key"] == application.key:
+            if accepted["fingerprint"] != application.fingerprint or manifest["previous_version"] != previous_version:
+                raise ReplayError("Recorded application evidence conflicts with the accepted input")
+            _read_version(conn, version.version_id).rows()
+            return version
+        applied_cells.update(tuple(cell) for cell in accepted["cells"])
+    if applied_cells.intersection(application.cells):
+        raise ReplayError("An overlapping slice of the same acquisition was already accepted")
+    return None
 
 
 class PITRecordedHistory:
@@ -204,16 +321,17 @@ class PITRecordedHistory:
         bounds, rows = archive._read_pit(pin)
         with self._connect(create=True) as conn, _pit_write_transaction(conn):
             conn.execute(_CREATE_HISTORY)
-            prior = conn.execute(f"SELECT {_VERSION_FIELDS} FROM {_TABLE} WHERE sequence = 0").fetchone()
-            if prior is not None:
-                existing = _VersionRecord.read(prior)
-                if existing.manifest["baseline_pin"] != pin:
+            prior = conn.execute(f"SELECT {_VERSION_FIELDS} FROM {_TABLE} ORDER BY sequence LIMIT 1").fetchall()
+            if prior:
+                existing = _VersionRecord.read(prior[0])
+                if existing.version.sequence != 0 or existing.manifest["baseline_pin"] != pin:
                     raise ReplayError("This recorded history already has a different baseline")
                 existing.rows()
                 return existing.version
             metadata = {
                 "lineage_id": uuid4().hex, "sequence": 0, "previous_version": None,
                 "baseline_pin": pin, "bounds": bounds._json(), "application": None,
+                "baseline_acquisition_ids": _acquisition_ids(rows),
             }
             return self._publish(conn, metadata, rows)
 
@@ -226,20 +344,14 @@ class PITRecordedHistory:
         application = _prepare_application(result, series_key_map)
         frame = application.frame
         with self._connect() as conn, _pit_write_transaction(conn):
-            retry = conn.execute(
-                f"SELECT {_VERSION_FIELDS} FROM {_TABLE} WHERE application_key = ?", [application.key],
-            ).fetchone()
+            history = _verified_history(conn)
+            retry = _accepted_application(conn, application, previous_version, history)
             if retry is not None:
-                accepted = _VersionRecord.read(retry)
-                if accepted.manifest["application"]["fingerprint"] != application.fingerprint:
-                    raise ReplayError("Recorded application evidence conflicts with the accepted input")
-                accepted.rows()
-                return accepted.version
+                return retry
 
-            head_row = conn.execute(f"SELECT {_VERSION_FIELDS} FROM {_TABLE} ORDER BY sequence DESC LIMIT 1").fetchone()
-            if head_row is None or head_row[1] != previous_version:
+            if history[-1][0].version_id != previous_version:
                 raise ReplayError("Recorded PIT history advanced or the expected version is unavailable")
-            head = _VersionRecord.read(head_row)
+            head = _read_version(conn, previous_version)
             scope = head.bounds
             if not scope._contains(PITReplayBounds(
                 (frame["series_key"].iloc[0],), frame["obs_date"].min(), frame["obs_date"].max(), frame["asof_utc"].max(),
@@ -254,7 +366,12 @@ class PITRecordedHistory:
             metadata = {
                 "lineage_id": head.version.lineage_id, "sequence": head.version.sequence + 1,
                 "previous_version": head.version.version_id, "baseline_pin": head.manifest["baseline_pin"],
-                "bounds": scope._json(), "application": {"key": application.key, "fingerprint": application.fingerprint},
+                "bounds": scope._json(), "application": {
+                    "key": application.key, "fingerprint": application.fingerprint,
+                    "acquisition_id": application.receipt.acquisition_id,
+                    "receipt_sha256": application.receipt_digest,
+                    "cells": application.cells,
+                },
             }
             return self._publish(conn, metadata, rows)
 
@@ -263,15 +380,13 @@ class PITRecordedHistory:
     ) -> tuple[RecordedStoreVersion, ...]:
         """List commit identities in ascending order within an inclusive sequence range."""
         start = 0 if start_sequence is None else start_sequence
-        end = (1 << 63) - 1 if end_sequence is None else end_sequence
-        if not 0 <= start <= end < 1 << 63:
+        end = _MAX_SEQUENCE if end_sequence is None else end_sequence
+        if not 0 <= start <= end <= _MAX_SEQUENCE:
             raise ReplayError("Recorded version sequence bounds are invalid")
         with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT {_VERSION_METADATA}, ''::BLOB FROM {_TABLE} WHERE sequence BETWEEN ? AND ? ORDER BY sequence",
-                [start, end],
-            ).fetchall()
-        return tuple(_VersionRecord.read(row).version for row in rows)
+            conn.begin()
+            history = _verified_history(conn, through=end)
+        return tuple(version for version, _ in history if version.sequence >= start)
 
     def select_slices(self, version_id: str, requests: Sequence[PITSelectionRequest]) -> PITSelectionResult:
         """Resolve one exact recorded version and read it with verified provenance."""
@@ -279,12 +394,9 @@ class PITRecordedHistory:
             raise ReplayError("A recorded version must be selected by exact ID")
         resolved = PITAccessor._resolve_selection_requests(requests)
         with self._connect() as conn:
-            row = conn.execute(
-                f"SELECT {_VERSION_FIELDS} FROM {_TABLE} WHERE version_id = ?", [version_id],
-            ).fetchone()
-        if row is None:
-            raise ReplayError(f"Recorded version {version_id} is unavailable")
-        state = _VersionRecord.read(row)
+            conn.begin()
+            state = _read_version(conn, version_id)
+            _verified_history(conn, through=state.version.sequence)
         return _select_frozen_rows(state.rows(), state.bounds, resolved, recorded_version=state.version)
 
     @staticmethod
@@ -295,9 +407,7 @@ class PITRecordedHistory:
         data = sink.getvalue().to_pybytes()
         document = _json_bytes({**metadata, "format_version": 1, "rows_sha256": _digest(data)})
         version_id = _digest(document)
-        application = metadata["application"]
         conn.execute(
-            f"INSERT INTO {_TABLE} VALUES (?, ?, ?, ?, ?)",
-            [metadata["sequence"], version_id, document, data, application["key"] if application else None],
+            f"INSERT INTO {_TABLE} VALUES (?, ?, ?, ?)", [metadata["sequence"], version_id, document, data],
         )
         return RecordedStoreVersion(metadata["lineage_id"], version_id, metadata["sequence"])

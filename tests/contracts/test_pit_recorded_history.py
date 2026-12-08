@@ -1,4 +1,5 @@
 from dataclasses import replace
+from shutil import copyfile
 
 import duckdb
 import pandas as pd
@@ -70,14 +71,20 @@ def test_versions_preserve_same_release_and_retry_cannot_replace_correction(tmp_
         _acquired(110.0, pd.Timestamp("2025-01-06", tz="UTC")), previous_version=corrected.version_id,
     )
     assert history.apply(correction, previous_version=baseline.version_id) == corrected
+    with pytest.raises(ReplayError, match="adopted baseline"):
+        history.apply(original_result, previous_version=later.version_id)
     assert history.list_versions() == (baseline, corrected, later)
     assert history.list_versions(start_sequence=1, end_sequence=1) == (corrected,)
     assert [version.sequence for version in (baseline, corrected, later)] == [0, 1, 2]
     assert baseline.lineage_id == later.lineage_id
 
-    reader = PITRecordedHistory(tmp_path / "history.duckdb")
+    offline = tmp_path / "offline-copy.duckdb"
+    copyfile(tmp_path / "history.duckdb", offline)
+    reader = PITRecordedHistory(offline)
     old, current = [reader.select_slices(version.version_id, [_request()]) for version in (baseline, later)]
     assert old.recorded_version == baseline and current.recorded_version == later
+    assert old.pit_pin is None and current.pit_pin is None
+    assert current.requests["coverage"].tolist() == ["recorded_scope"]
     assert old.rows["value"].tolist() == [100.0] and current.rows["value"].tolist() == [105.0]
     for field in ("source_obs_date", "source_asof_utc", "revision_id", "source"):
         assert old.rows[field].tolist() == current.rows[field].tolist()
@@ -148,3 +155,95 @@ def test_adopts_known_legacy_state_and_requires_release_evidence(tmp_path):
     with pytest.raises(PITContractError, match="acquisition"):
         history.apply(no_receipt, previous_version=baseline.version_id)
     assert history.list_versions() == (baseline,)
+
+
+@pytest.mark.parametrize("ambiguous", ["release_clock", "acquisition_config"])
+def test_legacy_release_ambiguity_cannot_be_overwritten(tmp_path, ambiguous):
+    initial = _acquired()
+    if ambiguous == "release_clock":
+        initial = replace(initial, data=initial.data.assign(release_time_utc=RELEASE - pd.Timedelta(hours=1)))
+    else:
+        first = initial.acquisitions[0]
+        other = replace(first, manifest=replace(first.manifest, configured_source_id="other"))
+        initial = replace(initial, acquisitions=(first, other))
+    history, baseline = _baseline(tmp_path, initial)
+    with pytest.raises(PITContractError, match="logical release"):
+        history.apply(_acquired(105.0), previous_version=baseline.version_id)
+    assert history.list_versions() == (baseline,)
+
+
+def test_acquisition_slices_are_disjoint_and_cannot_revert_an_accepted_correction(tmp_path):
+    history, baseline = _baseline(tmp_path)
+    bulk = _acquired()
+    record = bulk.acquisitions[0]
+    receipt = replace(record.manifest, row_count=3)
+    later = _acquired(120.0, pd.Timestamp("2025-01-06", tz="UTC")).data
+    bulk = replace(
+        bulk, data=pd.concat([bulk.data, later], ignore_index=True),
+        acquisitions=(replace(record, manifest=receipt),),
+    )
+    original = history.apply(bulk, previous_version=baseline.version_id)
+    correction = history.apply(_acquired(105.0), previous_version=original.version_id)
+    with pytest.raises(ReplayError, match="overlapping"):
+        history.apply(replace(bulk, data=bulk.data.iloc[:1]), previous_version=correction.version_id)
+    disjoint = replace(bulk, data=_acquired(90.0, pd.Timestamp("2025-01-03", tz="UTC")).data)
+    forged = replace(disjoint, acquisitions=(replace(record, manifest=replace(receipt, payload_sha256="c" * 64)),))
+    with pytest.raises(ReplayError, match="accepted receipt"):
+        history.apply(forged, previous_version=correction.version_id)
+    filled = history.apply(disjoint, previous_version=correction.version_id)
+    assert history.select_slices(filled.version_id, [_request()]).rows["value"].tolist() == [105.0]
+    assert history.select_slices(filled.version_id, [_request(RELEASE - pd.Timedelta(seconds=1))]).rows[
+        "value"
+    ].tolist() == [90.0]
+    assert history.apply(bulk, previous_version=baseline.version_id) == original
+
+
+def test_read_and_list_fail_if_another_lineage_is_spliced_in(tmp_path):
+    history, baseline = _baseline(tmp_path)
+    other, other_base = _baseline(tmp_path / "other")
+    foreign = other.apply(_acquired(), previous_version=other_base.version_id)
+    with duckdb.connect(str(tmp_path / "other" / "history.duckdb")) as conn:
+        [row] = conn.execute("SELECT * FROM pit_recorded_versions WHERE version_id = ?", [foreign.version_id]).fetchall()
+    with duckdb.connect(str(tmp_path / "history.duckdb")) as conn:
+        conn.execute("INSERT INTO pit_recorded_versions VALUES (?, ?, ?, ?)", row)
+    with pytest.raises(ReplayError, match="lineage"):
+        history.select_slices(foreign.version_id, [_request()])
+    with pytest.raises(ReplayError, match="lineage"):
+        history.list_versions()
+    assert history.select_slices(baseline.version_id, [_request()]).requests["outcome"].tolist() == ["no_match"]
+
+
+def test_unavailable_predecessor_fails_explicitly(tmp_path):
+    history, baseline = _baseline(tmp_path)
+    first = history.apply(_acquired(), previous_version=baseline.version_id)
+    correction = history.apply(_acquired(105.0), previous_version=first.version_id)
+    with duckdb.connect(str(tmp_path / "history.duckdb")) as conn:
+        conn.execute("DELETE FROM pit_recorded_versions WHERE version_id = ?", [first.version_id])
+    with pytest.raises(ReplayError, match="unavailable"):
+        history.select_slices(first.version_id, [_request()])
+    with pytest.raises(ReplayError, match="predecessor"):
+        history.select_slices(correction.version_id, [_request()])
+    with pytest.raises(ReplayError, match="predecessor"):
+        history.list_versions(start_sequence=2)
+
+
+def test_same_lineage_tail_must_link_all_the_way_to_baseline(tmp_path):
+    history, baseline = _baseline(tmp_path)
+    fork_path = tmp_path / "fork.duckdb"
+    copyfile(tmp_path / "history.duckdb", fork_path)
+    fork = PITRecordedHistory(fork_path)
+    history.apply(_acquired(99.0), previous_version=baseline.version_id)
+    fork_base = fork.apply(_acquired(), previous_version=baseline.version_id)
+    fork_next = fork.apply(_acquired(101.0), previous_version=fork_base.version_id)
+    fork_tip = fork.apply(_acquired(102.0), previous_version=fork_next.version_id)
+    with duckdb.connect(str(fork_path)) as conn:
+        tail = conn.execute("SELECT * FROM pit_recorded_versions WHERE sequence >= 2").fetchall()
+    with duckdb.connect(str(tmp_path / "history.duckdb")) as conn:
+        conn.executemany("INSERT INTO pit_recorded_versions VALUES (?, ?, ?, ?)", tail)
+
+    with pytest.raises(ReplayError, match="predecessor"):
+        history.select_slices(fork_tip.version_id, [_request()])
+    with pytest.raises(ReplayError, match="predecessor"):
+        history.list_versions(start_sequence=3)
+    with pytest.raises(ReplayError, match="predecessor"):
+        history.apply(_acquired(103.0), previous_version=fork_tip.version_id)

@@ -1,7 +1,7 @@
 # Point-in-time slice selection
 
 Status: active. Last synced with Linear on 2026-12-08.
-ALP-65 is in progress. [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity).
+ALP-64 is in progress. [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants).
 
 This is the API design for selecting histories, revision paths, and
 decision-specific feature windows from Alphaforge. Existing snapshot, tape,
@@ -71,6 +71,7 @@ class PITSelectionResult:
     rows: pd.DataFrame
     requests: pd.DataFrame
     pit_pin: str | None = None
+    recorded_version: RecordedStoreVersion | None = None
 
 class PITAccessor:
     def select_slices(
@@ -83,7 +84,7 @@ class DatasetReplayStore:
     ) -> PITSelectionResult: ...
 ```
 
-ALP-64 plans to add recorded store version identity for commit-history reads.
+Recorded history reads attach the verified commit identity as `recorded_version`.
 
 Each request has one series and a unique caller-supplied ID. Cutoffs may repeat
 or come in any order. Multiple series for the same decision can use distinct
@@ -296,8 +297,8 @@ Its verified selection wrapper requires ALP-54.
 | 1 | [ALP-63](https://linear.app/quant-macro/issue/ALP-63/pit-slice-semantics-reconcile-observation-anchors-and-release) | Shared observation bounds, release policy, and exact clock boundaries | Done | ALP-50 |
 | 2 | [ALP-62](https://linear.app/quant-macro/issue/ALP-62/pit-alignment-preserve-source-identity-missing-states-and-freshness) | Alignment with complete source identity, missing states, and freshness | Done | ALP-50 |
 | 3 | [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Single-state and archive batch with matched downstream benchmarks | Done | ALP-50, ALP-63 |
-| 4 | [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity) | Pure geometry constructors and installed consumer parity | In Progress | ALP-54 |
-| 5 | [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants) | Bounded committed version history and version-owning selection | Backlog | ALP-50, ALP-51, ALP-54 |
+| 4 | [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity) | Pure geometry constructors and installed consumer parity | Done | ALP-54 |
+| 5 | [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants) | Bounded committed version history and version-owning selection | In Progress | ALP-50, ALP-51, ALP-54 |
 
 The pin and identity prerequisites are Done. Verify current Linear states
 before picking up a slice. The 1.0 release publication is an independent
@@ -320,6 +321,10 @@ schema for selection and pin capture. The installed-wheel tests covered
 batch selection and archived replay. Shape constructors can now compile
 requests for the batch, including explicit observation-age bounds for Currency
 Factors. [PR #50](https://github.com/steveya/alphaforge/pull/50).
+
+ALP-65 delivered the three slice constructors. The installed workflow test
+verifies matching cells across shapes and distinct forecast, fit, and
+label clocks against a retained pin. [PR #52](https://github.com/steveya/alphaforge/pull/52).
 
 The synthetic benchmark compares the Currency Factors last-observation read
 with a wider nowcast monthly history. The comparison hashes request IDs,
