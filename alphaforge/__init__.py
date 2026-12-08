@@ -62,6 +62,7 @@ from .futures import (
     load_first_rate_futures_metadata,
 )
 from .pit.accessor import PITAccessor
+from .pit.alignment import align_pit_snapshot
 from .pit.contract import PIT_CONTRACT_VERSION, PITContractVersion, get_pit_contract_version
 from .pit.exceptions import (
     PITCausalityError,
@@ -290,6 +291,7 @@ __all__ = [
     "revision_event_stream",
     "revision_stability",
     "revision_volatility",
+    "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",
     "qoq",

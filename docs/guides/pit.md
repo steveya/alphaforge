@@ -608,6 +608,28 @@ Available in `alphaforge.pit.tasks`:
 - `is_stale`
 - `age_days`
 
+The helper carries the last non-null observation, including one absent from
+the target grid. Its age and source date belong to the same value.
+
+Use `align_pit_snapshot` to preserve explicit missing rows and release
+lineage. Pass a single series from `get_snapshot_multi`, its actual
+`snapshot_asof`, a target `DatetimeIndex`, and `max_staleness`. The function
+selects the latest source observation at or before each target and retains
+the complete selected row, including any extra lineage columns. It exposes
+the original payload in `source_value` and masks a stale `value`.
+
+The freshness clock defaults to `observation`. Choose `release` to measure
+age from `source_asof_utc`. Both clocks measure age at the target date, and a
+value exactly at the limit remains usable. `alignment_status` distinguishes
+`matched`, `no_prior`, `missing`, and `stale`. An explicit missing predecessor
+retains `missing` even if its age also sets `is_stale`.
+
+For decision-time work, query the snapshot separately at each decision's
+cutoff before aligning. The function rejects any input release later than
+the supplied cutoff. Aligning a later snapshot onto earlier dates preserves
+that later `snapshot_asof_utc`. Release age can be negative in this
+retrospective view.
+
 ## PITDataSource integration
 
 `PITDataSource` is the legacy/raw-loader bridge for exposing PIT storage

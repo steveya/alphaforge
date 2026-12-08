@@ -6,6 +6,7 @@ from typing import Iterator, Mapping, Sequence
 import pandas as pd
 
 from .accessor import PITAccessor, to_utc_aware, to_utc_naive
+from .alignment import forward_fill_with_staleness as forward_fill_with_staleness
 from .exceptions import PITContractError
 from .models import PITFoldSpec, PITTapeSpec, coerce_pit_tape_spec
 
@@ -290,44 +291,6 @@ def revision_volatility(
     )
     out.index.name = "obs_date"
     return out
-
-
-def forward_fill_with_staleness(
-    snapshot: pd.Series,
-    *,
-    max_staleness: pd.Timedelta,
-    target_index: pd.DatetimeIndex | None = None,
-) -> pd.DataFrame:
-    s = snapshot.sort_index()
-    if target_index is None:
-        target_index = pd.DatetimeIndex(s.index)
-
-    target_index = pd.DatetimeIndex(pd.to_datetime(target_index))
-    if target_index.tz is None:
-        target_index = target_index.tz_localize("UTC")
-    else:
-        target_index = target_index.tz_convert("UTC")
-
-    expanded = s.reindex(target_index).ffill()
-
-    source_dates = pd.Series(s.index, index=s.index)
-    last_source = source_dates.reindex(target_index).ffill()
-    age = target_index - pd.DatetimeIndex(last_source)
-
-    is_stale = age > max_staleness
-    values = expanded.copy()
-    values[is_stale] = pd.NA
-
-    return pd.DataFrame(
-        {
-            "value": values,
-            "source_obs_date": pd.DatetimeIndex(last_source),
-            "age": age,
-            "is_stale": is_stale,
-            "age_days": age / pd.Timedelta(days=1),
-        },
-        index=target_index,
-    )
 
 
 def yoy(snapshot: pd.Series, periods: int = 12) -> pd.Series:

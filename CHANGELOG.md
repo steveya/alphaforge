@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed staleness filling to preserve off-grid predecessors and their actual source dates. Added PIT alignment that preserves release lineage and explicit missing rows.
 - Fixed snapshot tapes to honor the configured reference frequency and observation anchor used by single-cutoff panels. [Snapshot panel and tape contract](docs/guides/pit-api-contract.md#vintage-union-and-snapshot-panel-contract).
 - Grouped acquisition evidence and reused the adapter dataset contract when building receipts. Existing receipt JSON, cache payloads, and readback remain compatible. [Acquisition manifests](docs/guides/data-sources.md#acquisition-manifests).
 - Consolidated pipeline and expression graph run metadata handling while preserving stored run history, incremental resume and rollback behavior. [PIT publication contract](docs/guides/pit-api-contract.md#derived-publication).

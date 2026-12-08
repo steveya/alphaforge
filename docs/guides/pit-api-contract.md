@@ -391,6 +391,11 @@ at or before the stored observation timestamp plus the requested duration.
 `FrozenResolver` keeps its capped fallback. `TargetPolicy` ranks non-null
 target values and reports their original release row ranks separately.
 
+`align_pit_snapshot` carries complete predecessor rows from an already
+selected one-series snapshot. The result keeps the supplied snapshot cutoff,
+selected observation and release timestamps, and explicit missing rows.
+See [revision analytics and staleness helpers](pit.md#revision-analytics-and-staleness-helpers).
+
 ## PIT contract versioning
 
 Use `alphaforge.__version__` to record the installed `steveya-alphaforge`

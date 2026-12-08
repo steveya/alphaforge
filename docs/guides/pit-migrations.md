@@ -12,6 +12,14 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Staleness and source identity
+
+`forward_fill_with_staleness` now uses off-grid observations and computes
+age from the row supplying the carried non-null value. Recompute existing
+outputs if they used irregular target dates or inputs with missing values.
+Use `align_pit_snapshot` where explicit missing values and release lineage
+are part of the result contract.
+
 ### Snapshot tape reference bounds
 
 `build_snapshot_tape` now honors the `freq` and `obs_date_anchor` supplied in
