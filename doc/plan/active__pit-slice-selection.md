@@ -1,5 +1,8 @@
 # Point-in-time slice selection
 
+Status: active. Last synced with Linear on 2026-12-08.
+The implementation wave is Backlog. Begin with ALP-63. [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-63](https://linear.app/quant-macro/issue/ALP-63/pit-slice-semantics-reconcile-observation-anchors-and-release).
+
 This is the API design for selecting histories, revision paths, and
 decision-specific feature windows from Alphaforge. Existing snapshot, tape,
 and replay APIs are the implementation base. The goal is a common information
@@ -243,6 +246,27 @@ These numbers are synthetic.
   nowcast experiment, keep feature cutoff, fit cutoff, and label maturity
   separately recorded. Compare both downstream selections to an independent
   brute-force selector and their current serial reads on identical pins.
+
+## Implementation order
+
+Linear is the source of truth. Pick the earliest unfinished ticket with
+satisfied blockers. The independent alignment slice can proceed alongside
+policy work. ALP-54 remains linked to its original release parent and
+provides the shared reader for this wave. The first recorded-history
+writer can be designed on the existing identity and replay contracts.
+Its verified selection wrapper requires ALP-54.
+
+| Order | Ticket | Scope | State | Hard prerequisites |
+| --- | --- | --- | --- | --- |
+| 1 | [ALP-63](https://linear.app/quant-macro/issue/ALP-63/pit-slice-semantics-reconcile-observation-anchors-and-release) | Shared observation bounds, release policy, and exact clock boundaries | Backlog | ALP-50 |
+| 2 | [ALP-62](https://linear.app/quant-macro/issue/ALP-62/pit-alignment-preserve-source-identity-missing-states-and-freshness) | Alignment with complete source identity, missing states, and freshness | Backlog | ALP-50 |
+| 3 | [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Single-state and archive batch with matched downstream benchmarks | Backlog | ALP-50, ALP-63 |
+| 4 | [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity) | Pure geometry constructors and installed consumer parity | Backlog | ALP-54 |
+| 5 | [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants) | Bounded committed version history and version-owning selection | Backlog | ALP-50, ALP-51, ALP-54 |
+
+The pin and identity prerequisites are Done. Verify current Linear states
+before picking up a slice. The 1.0 release publication is an independent
+queue. [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) · [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation) · [ALP-60](https://linear.app/quant-macro/issue/ALP-60/release-10-publish-the-verified-alphaforge-wheel-and-source-archive).
 
 ## Delivery and review
 
