@@ -373,6 +373,10 @@ Snapshot panel semantics:
 
 ## PIT contract versioning
 
+Use `alphaforge.__version__` to record the installed `steveya-alphaforge`
+distribution version alongside research results. Use the PIT contract API to
+record the version of the PIT guarantees those results depend on.
+
 Version API:
 
 - `PIT_CONTRACT_VERSION`

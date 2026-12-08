@@ -81,7 +81,8 @@ After the tagged run passes, use its run ID in the download command above. From
 the repository checkout with the verified tag, create the draft with those files.
 
 ```bash
-test "$(cat "$artifact_dir/SOURCE_COMMIT")" = "$(git rev-parse "${release_tag}^{commit}")" &&
+(cd "$artifact_dir" && shasum -a 256 -c SHA256SUMS) &&
+    test "$(cat "$artifact_dir/SOURCE_COMMIT")" = "$(git rev-parse "${release_tag}^{commit}")" &&
     gh release create "$release_tag" "$artifact_dir"/* --repo steveya/alphaforge --verify-tag --draft --notes-file RELEASE_NOTES.md
 ```
 
