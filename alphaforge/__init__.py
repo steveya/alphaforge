@@ -1,5 +1,7 @@
 """AlphaForge: general-purpose data/feature management for financial ML."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 from .data.context import DataContext
 from .data.contracts import DataFetchError, DatasetContract, FetchPolicy
 from .data.fred_source import FREDDataSource
@@ -143,7 +145,13 @@ from .time.release_rules import (
     WeeklyRelease,
 )
 
+try:
+    __version__ = version("steveya-alphaforge")
+except PackageNotFoundError:
+    __version__ = "0+unknown"
+
 __all__ = [
+    "__version__",
     "DataContext",
     "DataFetchError",
     "DatasetContract",
