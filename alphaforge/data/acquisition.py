@@ -19,7 +19,7 @@ Retention = Literal["replaceable_cache", "current_publication", "none"]
 
 @dataclass(frozen=True, kw_only=True)
 class _PayloadEvidence:
-    """Identity, acquisition clock, and retention for the bytes being receipted."""
+    """Exact payload identity, acquisition time, and retention."""
 
     kind: PayloadKind
     sha256: str
