@@ -47,6 +47,7 @@ nav:
       - Source Operations: guides/source-operations.md
       - First Rate Futures: guides/first-rate-futures.md
       - PIT Data: guides/pit.md
+      - Bounded Return Panels: guides/return-panel.md
       - Research Recipes: guides/research-recipes.md
       - Temporal Semantics: guides/temporal-semantics.md
       - PIT API Contract: guides/pit-api-contract.md
