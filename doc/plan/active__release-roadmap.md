@@ -4,7 +4,7 @@ Status: active. Last synced with Linear on 2026-12-07.
 
 The release sequence builds on the [merged loader and PIT hardening](https://github.com/steveya/alphaforge/pull/14). The first tagged release establishes the supported load and ingestion workflows. The first major release makes a published dataset reproducible from pinned inputs.
 
-The next actionable ticket is [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel). Validate the supported workflows from the installed candidate wheel.
+The next 0.1 step is to tag and publish the approved distribution. [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-ship-the-supported-alphaforge-loader-and-pit-workflows).
 
 The distribution rename and downstream migration landed, with two consumers pinned to the verified pre-rename commit. [Alphaforge PR #24](https://github.com/steveya/alphaforge/pull/24).
 
@@ -19,9 +19,11 @@ Release parent [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-s
 | 3 | [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together) | PIT publication: commit derived output and run status together | Done | — |
 | 4 | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for) | Acquisition manifests: record payload identity and coverage for supported loaders | Done | [ALP-45](https://linear.app/quant-macro/issue/ALP-45/public-web-acquisition-preserve-original-availability-across-http) |
 | 5 | [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies) | Packaging: rename the distribution and migrate downstream dependencies | Done | [ALP-44](https://linear.app/quant-macro/issue/ALP-44/installation-docs-point-users-to-the-verified-alphaforge-repository) |
-| 6 | [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel) | Release 0.1: validate supported workflows from the installed wheel | Backlog | [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies), [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together) |
+| 6 | [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel) | Release 0.1: validate supported workflows from the installed wheel | Done | [ALP-57](https://linear.app/quant-macro/issue/ALP-57/packaging-rename-the-distribution-and-migrate-downstream-dependencies), [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-46](https://linear.app/quant-macro/issue/ALP-46/pit-publication-commit-derived-output-and-run-status-together) |
 
-Run the [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel) checks from the installed candidate wheel. Verify FRED snapshot and cache parity and refusal of snapshot promotion, DTCC repeat ingestion at release boundaries, First Rate recovery after interrupted artifact publication, and the Ezoic cache clock. Check the new distribution identity and resolved downstream dependencies. Verify single-writer publication and rollback on the DuckDB versions the installed release will support. Close [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-ship-the-supported-alphaforge-loader-and-pit-workflows) after the release gates pass and the approved tag, distribution, migration notes, and release notes are available.
+The installed-wheel gate passed for FRED selection, timestamped DTCC ingestion, local First Rate artifacts, Ezoic cache clocks, and single-writer PIT publication. The verified DuckDB floor is 1.4.4. [Validation PR #27](https://github.com/steveya/alphaforge/pull/27).
+
+Build and verify the tagged wheel and source archive before publishing. Close the release parent after the approved tag, distribution, upgrade instructions, and release notes are available. [Maintainer release procedure](../../docs/guides/development.md#release-artifacts).
 
 ## 1.0 — Pinned research replay
 
