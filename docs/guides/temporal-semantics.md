@@ -1,7 +1,6 @@
 # Temporal Semantics
 
-Alphaforge's temporal core distinguishes four different concepts that are easy
-to blur together in messy real-world data:
+Alphaforge distinguishes these concepts when reading time-sensitive data.
 
 | Concept | Meaning | Typical field |
 | --- | --- | --- |

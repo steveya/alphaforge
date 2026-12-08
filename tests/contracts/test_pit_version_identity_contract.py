@@ -1,5 +1,6 @@
 """Golden clock cases on today's API and frozen images for future replay tests."""
 
+import json
 from hashlib import sha256
 from shutil import copyfile
 
@@ -10,7 +11,7 @@ import pytest
 from alphaforge import PITAccessor, ingest_fetch_result
 from alphaforge.data.acquisition import build_acquisition_manifest, configured_source_id
 from alphaforge.data.query import Query
-from alphaforge.data.types import FetchResult
+from alphaforge.data.types import AcquisitionMetadata, FetchResult
 from alphaforge.pit.exceptions import PITContractError
 from alphaforge.time.calendar import TradingCalendar
 
@@ -27,24 +28,29 @@ def _frame(series, obs, clock, value):
     })
 
 
-def _write_revision(database, release, value):
+def _write_revision(database, release, value, *acquisitions):
     frame = _frame("demo", OBS, release, value)
     result = FetchResult(
         frame, "fixture", "fixture.revisions", True, None,
         result_kind="revisions", availability_basis="release", availability_precision="timestamp",
+        acquisitions=acquisitions,
     )
     with duckdb.connect(str(database)) as conn:
         assert ingest_fetch_result(PITAccessor(conn), result) == 1
 
 
-def test_one_cutoff_can_select_different_values_from_different_store_states(tmp_path):
+def test_one_cutoff_can_select_different_values_from_different_store_states(
+    tmp_path, equivalent_receipts
+):
     current = tmp_path / "current.duckdb"
     original = tmp_path / "original.duckdb"
     before_correction = tmp_path / "before-correction.duckdb"
     baseline = tmp_path / "legacy-baseline.duckdb"
 
-    _write_revision(current, FIRST_RECORDED_RELEASE, 100)
+    first, second = (AcquisitionMetadata(entity="demo", manifest=m) for m in equivalent_receipts)
+    _write_revision(current, FIRST_RECORDED_RELEASE, 100, first)
     copyfile(current, original)
+    _write_revision(current, FIRST_RECORDED_RELEASE, 100, second)
     _write_revision(current, LATER_RELEASE, 110)
     _write_revision(current, EARLIER_RELEASE, 90)
     copyfile(current, before_correction)
@@ -60,24 +66,33 @@ def test_one_cutoff_can_select_different_values_from_different_store_states(tmp_
         FIRST_RECORDED_RELEASE,
         LATER_RELEASE,
     )
-    for database, expected in (
-        (original, [[], [], [], [100], [100]]),
-        (before_correction, [[], [90], [90], [100], [110]]),
-        (baseline, [[], [90], [90], [105], [110]]),
-        (current, [[], [90], [90], [107], [110]]),
+    readback = tmp_path / "readback.duckdb"
+    for database, expected, acquisitions in (
+        (original, [[], [], [], [100], [100]], [first.manifest.acquisition_id]),
+        (before_correction, [[], [90], [90], [100], [110]], [second.manifest.acquisition_id]),
+        (baseline, [[], [90], [90], [105], [110]], []),
+        (current, [[], [90], [90], [107], [110]], []),
     ):
-        with duckdb.connect(str(database)) as conn:
+        copyfile(database, readback)
+        with duckdb.connect(str(readback)) as conn:
             accessor = PITAccessor(conn)
             actual = [accessor.get_snapshot("demo", cutoff).tolist() for cutoff in cutoffs]
             assert actual == expected
+            (raw_lineage,) = conn.execute(
+                "SELECT meta_json FROM pit_observations WHERE series_key = ? AND asof_utc = ?",
+                ["demo", FIRST_RECORDED_RELEASE.tz_localize(None)],
+            ).fetchone()
+            lineage = json.loads(raw_lineage)["fetch_result"]["acquisitions"]
+            assert [item["manifest"]["acquisition_id"] for item in lineage] == acquisitions
 
 
-def test_identical_payload_can_have_distinct_acquisition_identity():
+@pytest.fixture
+def equivalent_receipts():
     frame = _frame("demo", OBS, FIRST_RECORDED_RELEASE, 100)
     payload = b"demo,2025-01-01,2025-01-04T12:00:00Z,100"
     digest = sha256(payload).hexdigest()
     query = Query(table="fixture.revisions", columns=["value"], entities=["demo"])
-    receipts = [
+    return [
         build_acquisition_manifest(
             frame, source="fixture", query=query, configuration=configured_source_id("fixture", "v1"),
             acquired_at=pd.Timestamp("2025-01-04T12:30:00Z") + pd.Timedelta(hours=offset),
@@ -87,8 +102,11 @@ def test_identical_payload_can_have_distinct_acquisition_identity():
         )
         for offset in (0, 1)
     ]
-    first, second = receipts
-    assert first.payload_sha256 == second.payload_sha256 == digest
+
+
+def test_identical_payload_can_have_distinct_acquisition_identity(equivalent_receipts):
+    first, second = equivalent_receipts
+    assert first.payload_sha256 == second.payload_sha256
     assert first.configured_source_id == second.configured_source_id
     assert first.acquisition_id != second.acquisition_id
     assert first.acquired_at_utc < second.acquired_at_utc

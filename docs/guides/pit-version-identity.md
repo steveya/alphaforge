@@ -21,8 +21,12 @@ Use the existing manifest v1 identity `(source, dataset, configured_source_id)`
 to scope a provider dataset. Within that scope, preserve the upstream entity
 and measure identity. A durable `series_key` mapping must distinguish scopes
 and series that would otherwise collide. A runtime adapter registration
-alias and cache namespace are useful routing and provenance fields. The
-configured dataset identity travels with the data across registrations.
+alias and cache namespace are useful routing and provenance fields. Preserve
+the opaque configured dataset ID on the receipt. Some current adapters
+derive it from a namespace, which can be instance-local. Establish
+configuration equivalence with stable configuration evidence or an
+explicit verified mapping when changing registrations. A matching alias
+or reused namespace alone cannot establish equivalent settings.
 
 The acquisition ID identifies the event. The digest identifies the exact
 bytes at the declared boundary, such as HTTP response bytes or normalized
@@ -55,34 +59,47 @@ coverage between them unspecified. [Acquisition manifests](data-sources.md#acqui
   instant. A printed midnight may be any of these representations.
   Capture the calendar and anchor policy with any pinned transformation.
 
-Versioned ingestion must reject an ambiguous projection when distinct
+Within a configured dataset and series, a logical release is identified
+by the typed observation key and the provider release key. Preserve the
+declared precision and raw UTC instant or UTC date label in that release
+key. Include a provider discriminator when the source defines distinct
+releases at one clock value. Corrections are variants of that logical
+release and have distinct acquisition evidence. Versioned ingestion must
+reject an ambiguous projection when distinct
 observation or provider release identities would occupy the same durable
 key. For example, a release-date label after applying `next_day` can
 coincide with an exact provider release instant. Resolve the identities
 explicitly before projecting them onto the same `series_key` and
-`asof_utc`. This requirement does not change the 0.1 ingestion path.
+`asof_utc`. This is a requirement for the versioned path.
 
 ## What a cutoff and pin select
 
+**Resolve acquisition evidence.** An acquisition pin selects one exact
+receipt and bounded verified input, including the digest boundary,
+retained payload or normalized artifact, and schema and parser policies.
+Another acquisition can have the same bytes and its own provenance. An
+acquisition pin alone resolves input evidence. Building a store state from
+multiple inputs requires a manifest that records their application order
+and supersession decisions. Ambiguous overlaps fail explicitly.
+
+**Query a recorded state.**
+
 1. Resolve the exact recorded version in its store lineage. A version is
    assigned to a successful commit and never reused. Commit order is
-   defined within that lineage. A copy can preserve the original version
-   identities when it preserves their contents. Divergent histories need
-   distinct identities. Readers see one committed state throughout the
-   read, including its row-to-acquisition provenance.
-2. Resolve the pinned input slice and its policies. A store-version pin
-   selects a verified retained state, including its recorded coverage and
-   provenance. An acquisition pin additionally requires the exact receipt,
-   digest boundary, and verifiable retained payload or normalized artifact.
-   An acquisition ID selects its own event even if another acquisition has
-   identical bytes. Record the applicable parser, schema, availability, and
-   calendar policies. Store version and acquisition pins supplied together
-   must agree on the selected rows and provenance.
+   defined within that lineage. Bind the pin to verifiable immutable
+   state content, schema, coverage, and provenance. A copy can preserve the
+   original version identities when it preserves that state. Divergent
+   histories need distinct identities. Readers see one committed state
+   throughout the read, including its row-to-acquisition provenance.
+2. Resolve the bounded slice with its schema, availability, and calendar
+   policies. Store version and acquisition pins supplied together must
+   agree on the selected rows and provenance. A mismatch fails before
+   using data or requesting a different release.
 3. For each observation in scope, select the eligible revision with the
    latest effective availability at or before the decision cutoff, subject
-   to the source and view policy. Rank provider availability inside the
-   recorded state. A late acquisition of an older release fills an earlier
-   historical interval without overtaking a later eligible release.
+   to the source and view policy. A late acquisition of an older release
+   fills an earlier historical interval without overtaking a later eligible
+   release.
 
 An unpinned current-state PIT query applies the availability cutoff to
 currently retained values. A historical decision cutoff does not establish
@@ -98,16 +115,20 @@ correction replaces that row's value and lineage, so an unpinned query can
 change at the original cutoff. In the versioned design, the selected commit
 determines which accepted correction occupies that release in the view.
 Keep the selected acquisition and supersession evidence. Resolve conflicting
-variants explicitly under an ingestion policy before committing. The
-availability instant remains the original release. Acquisition clocks and
-content hashes do not establish provider supersession order.
+variants explicitly under a pinned ingestion policy before committing. The
+original release label or instant, basis, precision, and effective
+availability remain unchanged for a same-release correction. Acquisition
+clocks and content hashes do not establish provider supersession order.
 
-Retrying the same accepted acquisition ID with matching evidence is
-idempotent. A conflicting identity or digest must fail. Acquiring the same
-bytes under a new receipt can change recorded provenance without changing
-the selected value. A future checkpoint advances only with its accepted
-rows, acquisition references, and committed store version. A rollback
-publishes neither the state nor its checkpoint.
+Retrying an accepted application with the same acquisition ID, input slice,
+target mapping, policies, and matching evidence is idempotent. A retry
+cannot replace an accepted correction with an earlier variant. Conflicting
+evidence under the same identity must fail. An explicit application to a
+different slice or target has its own identity. Acquiring the same bytes
+under a new receipt can change recorded provenance without changing the
+selected value. A future checkpoint advances only with its accepted rows,
+acquisition references, and committed store version. A rollback publishes
+neither the state nor its checkpoint.
 
 ## First recoverable version of a legacy store
 
@@ -122,6 +143,9 @@ values can be reconstructed only from independently retained evidence. If a
 required prior version lacks that evidence, fail the historical replay
 explicitly. The baseline selects what the store retained at adoption,
 including any retroactive corrections.
+
+Restore a verified copy in a separate local store to query a retained
+DuckDB image through the current `PITAccessor`, which initializes its schema.
 
 ## Golden scenarios
 
@@ -145,6 +169,11 @@ January 4 boundary. The current store after the second correction returns
 containing 100 requires evidence retained separately from the adopted
 baseline.
 
+For the future resolver, each equal-byte acquisition pin must return its
+own provenance. Pairing a store version with an acquisition it does not
+use must fail before any fetch. Retrying the original accepted application
+after the correction must leave the newer committed value selected.
+
 A synthetic Pacific-time session dated January 2, 2025 closes at
 January 3, 00:00 UTC. Its exact close is eligible at that instant. An
 unrelated provider release labeled January 3 becomes eligible on January 4
@@ -153,7 +182,8 @@ release evidence is ineligible for the strict provider-release view.
 
 The golden tests exercise these availability rules and the current mutable
 upsert. They use copies of closed DuckDB files to show the expected answers
-for frozen states. The copies serve as test fixtures for the future resolver.
+for frozen states. They run the current reader on disposable copies of
+those images. The scenarios define future resolver acceptance cases.
 
 ## Downstream contract
 
