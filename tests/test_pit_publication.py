@@ -116,7 +116,8 @@ def test_publication_rolls_back_and_retry_matches_uninterrupted(
 
             def insert_run(**kwargs):
                 insert(**kwargs)
-                if kwargs["status"] == "success" and failure == "success_metadata":
+                status = kwargs["outcome"].status if composed else kwargs["status"]
+                if status == "success" and failure == "success_metadata":
                     fail_after_write()
 
             upsert = pit.upsert_pit_observations
@@ -163,9 +164,16 @@ def test_publication_rolls_back_and_retry_matches_uninterrupted(
                 retry = getattr(pit, f"apply_{kind}")(spec, **options)
             expected = getattr(uninterrupted, f"apply_{kind}")(spec, **options)
             assert retry.rows_written == expected.rows_written > 0
+            published = _derived(reopened_reader)
+            assert published == _derived(control) != baseline
             if composed:
                 assert retry.effective_start_asof == expected.effective_start_asof
-            assert _derived(reopened_reader) == _derived(control) != baseline
+                history = getattr(pit, f"list_{kind}_runs")("publication").set_index("run_id")
+                retry_run = history.loc[retry.run_id]
+                assert retry_run["rows_written"] == retry.rows_written
+                assert retry_run["max_output_asof"] == pd.Timestamp(
+                    max(row[2] for row in published), tz="UTC"
+                )
             assert len(reopened_reader.execute(read_successes).fetchall()) == 2
 
 
@@ -186,6 +194,71 @@ def test_publication_rejects_caller_transaction_without_aborting_it(tmp_path, wo
         assert _derived(conn) == []
         conn.commit()
         assert getattr(pit, f"apply_{kind}")(spec).rows_written > 0
+
+
+@pytest.mark.parametrize("workflow", ["pipeline", "expression_graph"], indirect=True)
+def test_empty_run_preserves_window_and_resumes_from_existing_history(tmp_path, workflow):
+    kind, spec, _ = workflow
+    identity_col, count_col = (
+        ("pipeline_id", "step_count") if kind == "pipeline" else ("graph_id", "node_count")
+    )
+    path = str(tmp_path / "history.duckdb")
+    with duckdb.connect(path) as conn:
+        PITAccessor(conn)
+        conn.execute(
+            f"""
+            INSERT INTO pit_{kind}_runs (
+                run_id, {identity_col}, incremental, max_output_asof,
+                rows_written, {count_col}, status, started_utc, finished_utc
+            ) VALUES (
+                'existing', 'publication', false, TIMESTAMP '2024-02-10 03:00:00',
+                4, 2, 'success', TIMESTAMP '2024-02-11', TIMESTAMP '2024-02-12'
+            )
+            """
+        )
+
+    with duckdb.connect(path) as conn:
+        pit = PITAccessor(conn)
+        apply = getattr(pit, f"apply_{kind}")
+        list_runs = getattr(pit, f"list_{kind}_runs")
+        existing = list_runs("publication").iloc[0]
+        assert existing["run_id"] == "existing"
+        assert existing["rows_written"] == 4
+        assert existing[count_col] == 2
+        assert existing["max_output_asof"] == pd.Timestamp("2024-02-10 03:00Z")
+
+        result = apply(
+            spec,
+            start_obs=pd.Timestamp("2024-01-01"),
+            end_obs=pd.Timestamp("2024-01-31"),
+            start_asof=pd.Timestamp("2024-02-01 01:00+02:00"),
+            end_asof=pd.Timestamp("2024-02-17 09:00-05:00"),
+            incremental=True,
+            since_asof=pd.Timestamp("2024-02-09 07:00+03:00"),
+            since_run_id="existing",
+        )
+        assert result.status == "success"
+        assert result.rows_written == 0
+        history = list_runs("publication").set_index("run_id", drop=False)
+        retained = history.loc["existing"]
+        pd.testing.assert_series_equal(retained.isna(), existing.isna(), check_names=False)
+        pd.testing.assert_series_equal(retained.dropna(), existing.dropna(), check_names=False)
+        resumed = history.loc[result.run_id]
+        assert resumed[identity_col] == "publication"
+        assert resumed["status"] == "success"
+        assert resumed["incremental"]
+        assert resumed[count_col] == 2
+        assert resumed["rows_written"] == 0
+        assert pd.isna(resumed["max_output_asof"])
+        assert resumed["start_obs"] == pd.Timestamp("2024-01-01", tz="UTC")
+        assert resumed["end_obs"] == pd.Timestamp("2024-01-31", tz="UTC")
+        assert resumed["start_asof"] == pd.Timestamp("2024-01-31 23:00Z")
+        assert resumed["end_asof"] == pd.Timestamp("2024-02-17 14:00Z")
+        assert resumed["requested_since_asof"] == pd.Timestamp("2024-02-09 04:00Z")
+        assert resumed["requested_since_run_id"] == "existing"
+        assert resumed["effective_start_asof"] == existing["max_output_asof"]
+        assert resumed["started_utc"] == result.run_started_utc.floor("us")
+        assert resumed["finished_utc"] == result.run_finished_utc.floor("us")
 
 
 def test_publication_records_rejected_commit_after_automatic_rollback(tmp_path):

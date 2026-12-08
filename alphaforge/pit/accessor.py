@@ -172,6 +172,53 @@ def to_utc_aware(value):
     return ts.tz_convert("UTC")
 
 
+@dataclass(frozen=True, kw_only=True)
+class _RunWindow:
+    start_obs: pd.Timestamp | None
+    end_obs: pd.Timestamp | None
+    start_asof: pd.Timestamp | None
+    end_asof: pd.Timestamp | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunResume:
+    incremental: bool
+    requested_since_asof: pd.Timestamp | None
+    effective_start_asof: pd.Timestamp | None
+    requested_since_run_id: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunOutcome:
+    status: Literal["success", "failed"]
+    rows_written: int
+    max_output_asof: pd.Timestamp | None
+    started_utc: pd.Timestamp
+    finished_utc: pd.Timestamp
+
+
+def _run_storage_parameters(
+    window: _RunWindow, resume: _RunResume, outcome: _RunOutcome
+) -> dict[str, object]:
+    published = outcome.status == "success"
+    return {
+        "start_obs": to_utc_naive(window.start_obs),
+        "end_obs": to_utc_naive(window.end_obs),
+        "start_asof": to_utc_naive(window.start_asof),
+        "end_asof": to_utc_naive(window.end_asof),
+        "incremental": bool(resume.incremental),
+        "requested_since_asof": to_utc_naive(resume.requested_since_asof),
+        "effective_start_asof": to_utc_naive(resume.effective_start_asof),
+        "requested_since_run_id": resume.requested_since_run_id,
+        # A failure is recorded after rollback, including a rejected commit.
+        "max_output_asof": to_utc_naive(outcome.max_output_asof) if published else None,
+        "rows_written": int(outcome.rows_written) if published else 0,
+        "status": outcome.status,
+        "started_utc": to_utc_naive(outcome.started_utc),
+        "finished_utc": to_utc_naive(outcome.finished_utc),
+    }
+
+
 def _inclusive_lower_bound(value: pd.Timestamp | None) -> pd.Timestamp | None:
     # Binding a pandas Timestamp through DuckDB drops sub-microsecond digits.
     # For a >= predicate, advance to the first representable stored timestamp.
@@ -1737,20 +1784,10 @@ class PITAccessor:
         *,
         run_id: str,
         pipeline_id: str,
-        start_obs: pd.Timestamp | None,
-        end_obs: pd.Timestamp | None,
-        start_asof: pd.Timestamp | None,
-        end_asof: pd.Timestamp | None,
-        incremental: bool,
-        requested_since_asof: pd.Timestamp | None,
-        effective_start_asof: pd.Timestamp | None,
-        requested_since_run_id: str | None,
-        max_output_asof: pd.Timestamp | None,
-        rows_written: int,
+        window: _RunWindow,
+        resume: _RunResume,
+        outcome: _RunOutcome,
         step_count: int,
-        status: Literal["success", "failed"],
-        started_utc: pd.Timestamp,
-        finished_utc: pd.Timestamp,
     ) -> None:
         self.conn.execute(
             f"""
@@ -1771,26 +1808,19 @@ class PITAccessor:
                 status,
                 started_utc,
                 finished_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (
+                $run_id, $pipeline_id, $start_obs, $end_obs, $start_asof, $end_asof,
+                $incremental, $requested_since_asof, $effective_start_asof,
+                $requested_since_run_id, $max_output_asof, $rows_written, $step_count,
+                $status, $started_utc, $finished_utc
+            )
             """,
-            [
-                run_id,
-                pipeline_id,
-                to_utc_naive(start_obs),
-                to_utc_naive(end_obs),
-                to_utc_naive(start_asof),
-                to_utc_naive(end_asof),
-                bool(incremental),
-                to_utc_naive(requested_since_asof),
-                to_utc_naive(effective_start_asof),
-                requested_since_run_id,
-                to_utc_naive(max_output_asof) if status == "success" else None,
-                int(rows_written) if status == "success" else 0,
-                int(step_count),
-                status,
-                to_utc_naive(started_utc),
-                to_utc_naive(finished_utc),
-            ],
+            {
+                "run_id": run_id,
+                "pipeline_id": pipeline_id,
+                "step_count": int(step_count),
+                **_run_storage_parameters(window, resume, outcome),
+            },
         )
 
     def _resolve_pipeline_effective_start_asof(
@@ -3128,20 +3158,23 @@ class PITAccessor:
             self._insert_pipeline_run(
                 run_id=run_id,
                 pipeline_id=pipeline_id,
-                start_obs=start_obs,
-                end_obs=end_obs,
-                start_asof=start_asof,
-                end_asof=end_asof,
-                incremental=incremental,
-                requested_since_asof=since_asof,
-                effective_start_asof=effective_start_asof,
-                requested_since_run_id=since_run_id,
-                max_output_asof=max_output_asof,
-                rows_written=total_rows,
+                window=_RunWindow(
+                    start_obs=start_obs, end_obs=end_obs, start_asof=start_asof, end_asof=end_asof
+                ),
+                resume=_RunResume(
+                    incremental=incremental,
+                    requested_since_asof=since_asof,
+                    effective_start_asof=effective_start_asof,
+                    requested_since_run_id=since_run_id,
+                ),
+                outcome=_RunOutcome(
+                    status=status,
+                    rows_written=total_rows,
+                    max_output_asof=max_output_asof,
+                    started_utc=started_utc,
+                    finished_utc=finished_utc,
+                ),
                 step_count=len(step_results),
-                status=status,
-                started_utc=started_utc,
-                finished_utc=finished_utc,
             )
             return finished_utc
 
@@ -3230,20 +3263,10 @@ class PITAccessor:
         *,
         run_id: str,
         graph_id: str,
-        start_obs: pd.Timestamp | None,
-        end_obs: pd.Timestamp | None,
-        start_asof: pd.Timestamp | None,
-        end_asof: pd.Timestamp | None,
-        incremental: bool,
-        requested_since_asof: pd.Timestamp | None,
-        effective_start_asof: pd.Timestamp | None,
-        requested_since_run_id: str | None,
-        max_output_asof: pd.Timestamp | None,
-        rows_written: int,
+        window: _RunWindow,
+        resume: _RunResume,
+        outcome: _RunOutcome,
         node_count: int,
-        status: Literal["success", "failed"],
-        started_utc: pd.Timestamp,
-        finished_utc: pd.Timestamp,
     ) -> None:
         self.conn.execute(
             f"""
@@ -3264,26 +3287,19 @@ class PITAccessor:
                 status,
                 started_utc,
                 finished_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (
+                $run_id, $graph_id, $start_obs, $end_obs, $start_asof, $end_asof,
+                $incremental, $requested_since_asof, $effective_start_asof,
+                $requested_since_run_id, $max_output_asof, $rows_written, $node_count,
+                $status, $started_utc, $finished_utc
+            )
             """,
-            [
-                run_id,
-                graph_id,
-                to_utc_naive(start_obs),
-                to_utc_naive(end_obs),
-                to_utc_naive(start_asof),
-                to_utc_naive(end_asof),
-                bool(incremental),
-                to_utc_naive(requested_since_asof),
-                to_utc_naive(effective_start_asof),
-                requested_since_run_id,
-                to_utc_naive(max_output_asof) if status == "success" else None,
-                int(rows_written) if status == "success" else 0,
-                int(node_count),
-                status,
-                to_utc_naive(started_utc),
-                to_utc_naive(finished_utc),
-            ],
+            {
+                "run_id": run_id,
+                "graph_id": graph_id,
+                "node_count": int(node_count),
+                **_run_storage_parameters(window, resume, outcome),
+            },
         )
 
     def _expression_graph_max_output_asof(self, graph_id: str) -> pd.Timestamp | None:
@@ -3691,20 +3707,23 @@ class PITAccessor:
             self._insert_expression_graph_run(
                 run_id=run_id,
                 graph_id=graph_id,
-                start_obs=start_obs,
-                end_obs=end_obs,
-                start_asof=start_asof,
-                end_asof=end_asof,
-                incremental=incremental,
-                requested_since_asof=since_asof,
-                effective_start_asof=effective_start_asof,
-                requested_since_run_id=since_run_id,
-                max_output_asof=max_output_asof,
-                rows_written=total_rows,
+                window=_RunWindow(
+                    start_obs=start_obs, end_obs=end_obs, start_asof=start_asof, end_asof=end_asof
+                ),
+                resume=_RunResume(
+                    incremental=incremental,
+                    requested_since_asof=since_asof,
+                    effective_start_asof=effective_start_asof,
+                    requested_since_run_id=since_run_id,
+                ),
+                outcome=_RunOutcome(
+                    status=status,
+                    rows_written=total_rows,
+                    max_output_asof=max_output_asof,
+                    started_utc=started_utc,
+                    finished_utc=finished_utc,
+                ),
                 node_count=len(node_rows_written),
-                status=status,
-                started_utc=started_utc,
-                finished_utc=finished_utc,
             )
             return finished_utc
 

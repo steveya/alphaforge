@@ -74,7 +74,7 @@ with no dependency on PIT slice delivery or release publication.
 
 | Order | Ticket | Scope | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
-| 1 | [ALP-68](https://linear.app/quant-macro/issue/ALP-68/pit-execution-consolidate-pipeline-and-expression-graph-run-metadata) | Group PIT pipeline and graph run writer inputs | Backlog | None outstanding |
+| 1 | [ALP-68](https://linear.app/quant-macro/issue/ALP-68/pit-execution-consolidate-pipeline-and-expression-graph-run-metadata) | Group PIT pipeline and graph run writer inputs | In Progress | None outstanding |
 | 2 | [ALP-67](https://linear.app/quant-macro/issue/ALP-67/pit-acquisition-group-receipt-inputs-and-reuse-dataset-contracts) | Group receipt evidence and reuse dataset contracts | Backlog | None outstanding |
 
 Review each change for correctness and refactoring and abstraction before
