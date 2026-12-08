@@ -1,18 +1,22 @@
 # Temporal Semantics
 
-Alphaforge's temporal core distinguishes four different concepts that are easy
-to blur together in messy real-world data:
+Alphaforge distinguishes these concepts when reading time-sensitive data.
 
 | Concept | Meaning | Typical field |
 | --- | --- | --- |
 | Observation time | When the measured phenomenon happened | `obs_date` |
 | Reference period | The labeled period the value summarizes | `RefPeriod` |
 | Release date | When a source is expected or observed to publish the value | `release_time_utc`, `ReleaseRule` |
-| Availability / as-of | The information set cutoff used for evaluation | `asof_utc` |
+| Availability | When a stored observation becomes eligible under the source policy | `asof_utc` |
+| Decision cutoff | The upper bound on availability in a particular read | `asof` |
 
 These are related, but they are not interchangeable. A March observation can
 belong to the `2025Q1` reference period, be released in May, and still be
 unavailable for an April `asof`.
+
+The acquisition receipt and the recorded store version identify the inputs
+seen by a reader. For the versioned selection and migration rules, see
+[PIT availability and version identity](pit-version-identity.md).
 
 ## Session dates
 

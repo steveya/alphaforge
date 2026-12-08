@@ -318,6 +318,8 @@ rebuild them to obtain receipts. Detached receipts document evidence and
 retention, while reproducible replay requires separately retained inputs and
 their versions.
 Inspect the records when a result combines fresh and cached entities.
+The recorded-version and pin-selection rules are specified in
+[PIT availability and version identity](pit-version-identity.md).
 
 ### Extracting a PIT series
 
