@@ -169,13 +169,49 @@ class FREDALFREDAdapter(PITAdapter):
                 time.sleep(2**attempt)
         raise SourceFetchError("FRED_ALFRED", "Max retries exceeded")
 
+    def fetch_revision_periods(
+        self, series_id: str, *, start: date, end: date, through: date,
+    ) -> list[dict[str, Any]]:
+        """Read bounded observations without clipping their original release dates."""
+        rows = self._request_rows(
+            f"{self.BASE_URL}/series/observations",
+            {
+                "series_id": series_id,
+                "api_key": self._api_key,
+                "file_type": "json",
+                "output_type": "1",
+                "realtime_start": "1776-07-04",
+                "realtime_end": through.isoformat(),
+                "observation_start": start.isoformat(),
+                "observation_end": end.isoformat(),
+            },
+            "observations",
+            verify_pagination=True,
+        )
+        if any(not isinstance(row, dict) for row in rows):
+            raise ValueError("ALFRED observations must be objects")
+        return rows
+
     def _request_rows(
-        self, url: str, params: dict[str, str], key: str
+        self, url: str, params: dict[str, str], key: str, *, verify_pagination: bool = False,
     ) -> list[Any]:
         rows: list[Any] = []
+        expected_count = None
         while True:
             request_params = {**params, "offset": str(len(rows))} if rows else params
             payload = self._request_with_retry(url, request_params).json()
+            if verify_pagination:
+                if not isinstance(payload, dict) or not isinstance(payload.get(key), list):
+                    raise ValueError(f"Missing FRED page rows for {key}")
+                count = payload.get("count")
+                if (
+                    type(count) is not int or count < 0
+                    or type(payload.get("offset")) is not int
+                    or len(rows) + len(payload[key]) > count
+                    or (expected_count is not None and count != expected_count)
+                ):
+                    raise ValueError(f"Inconsistent FRED pagination for {key}")
+                expected_count = count
             if int(payload.get("offset", len(rows))) != len(rows):
                 raise ValueError(f"Unexpected FRED page offset for {key}")
             page = payload.get(key, [])

@@ -8,7 +8,7 @@ import alphaforge
 DISTRIBUTION = "steveya-alphaforge"
 HOMEPAGE = "Homepage, https://github.com/steveya/alphaforge"
 ADAPTER_GROUP = "alphaforge.source_adapters"
-ADAPTERS = {"cftc", "dtcc", "fred", "tiingo"}
+ADAPTERS = {"alfred", "cftc", "dtcc", "fred", "tiingo"}
 RESOURCES = (
     ("data", "registries", "bea_series.yaml"),
     ("futures", "resources", "us_root_metadata.yaml"),

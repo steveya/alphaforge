@@ -4,6 +4,8 @@ This page mirrors release notes from [`CHANGELOG.md`](https://github.com/steveya
 
 ## Unreleased
 
+- Added bounded, date-precision ALFRED revision histories through `macro.alfred.revisions`. FRED selected snapshots remain available through `macro.fred`. [Data sources guide](guides/data-sources.md#bounded-alfred-revisions).
+
 ## 0.1.0
 
 ### Supported workflows
