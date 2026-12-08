@@ -3,7 +3,7 @@
 Parses YAML-based series metadata catalogs that describe macro series,
 their PIT modes, and release rules.
 
-Requires ``pyyaml`` (install via ``pip install alphaforge[catalog]``).
+PyYAML is included in Alphaforge's runtime dependencies.
 """
 
 from __future__ import annotations

@@ -1,9 +1,11 @@
 # Installation
 
-## From PyPI
+## From GitHub
+
+With Python 3.10+ and Git, install the verified revision of `steveya/alphaforge`.
 
 ```bash
-pip install alphaforge
+python -m pip install "git+https://github.com/steveya/alphaforge.git@c49beba01b9f74ab2ddeb4495a6bdaaf3bb7a12e"
 ```
 
 ## From source (development)

@@ -1,8 +1,6 @@
 # Alphaforge
 
 [![CI](https://github.com/steveya/alphaforge/actions/workflows/ci.yml/badge.svg)](https://github.com/steveya/alphaforge/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/alphaforge.svg)](https://pypi.org/project/alphaforge/)
-[![Python](https://img.shields.io/pypi/pyversions/alphaforge.svg)](https://pypi.org/project/alphaforge/)
 [![Docs](https://readthedocs.org/projects/alphaforge/badge/?version=latest)](https://alphaforge.readthedocs.io/en/latest/)
 
 Composable point-in-time feature engineering and dataset building for systematic research.
@@ -11,10 +9,10 @@ Full documentation: <https://alphaforge.readthedocs.io/en/latest/>
 
 ## Installation
 
-Install from PyPI:
+With Python 3.10+ and Git, install the verified revision from this repository.
 
 ```bash
-pip install alphaforge
+python -m pip install "git+https://github.com/steveya/alphaforge.git@c49beba01b9f74ab2ddeb4495a6bdaaf3bb7a12e"
 ```
 
 For development:

@@ -19,6 +19,9 @@ explicit observation dates plus declared frequency/anchor semantics.
 
 ## Minimal bootstrap
 
+Use the [installation guide](../getting-started/installation.md) to install
+Alphaforge and its YAML catalog dependency before running the examples.
+
 The shortest supported local bootstrap is:
 
 ```python
