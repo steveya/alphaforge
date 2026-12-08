@@ -129,9 +129,8 @@ cleanup backlog notes that future agents rely on.
    arguments. Reuse a domain object for inputs that share an invariant, or split
    operations with different purposes. Keep keyword names and existing public
    compatibility where callers rely on them. Record the rationale for a wide
-   signature when review identifies one. See the
-   [function signature audit](doc/plan/active__function-interface-refactoring.md)
-   for the advisory scan and examples.
+   signature when review identifies one. For an advisory scan, run
+   `ruff check alphaforge --select PLR0913 --config 'lint.pylint.max-args=5' --exit-zero`.
 
 ## Repo Tracking Configuration
 

@@ -179,13 +179,25 @@ def maturity_requests(
 ) -> tuple[PITSelectionRequest, ...]: ...
 ```
 
-A rectangular strip expands requested observations and cutoffs. A maturity band
-adds each offset to its resolved anchor timestamp and preserves the chosen
-boundary in each resulting cutoff. A continuous interval of
-release events uses the release-path API. A decision-specific query can
-construct requests directly, for example with a cutoff derived from the prior
-session close and an observation window bounded by a maximum age. Preserve
-caller IDs through all paths.
+The snapshot constructor schedules one bounded request per cutoff. A maturity
+band adds each offset to its resolved anchor timestamp and preserves the
+chosen boundary in each resulting cutoff. A continuous interval of release
+events uses the release-path API. A decision-specific query can construct
+requests directly, for example with a cutoff derived from the prior session
+close and an observation window bounded by a maximum age.
+
+The snapshot constructor uses the same choice of bound forms as a batch
+request. The observation history and maturity constructors require a series
+template with neither reference endpoint set and derive exact bounds from
+each supplied observation. For a `RefPeriod`, set both reference endpoints to
+that period. For a timestamp, use the same instant at both ends of
+`PITObservationBounds`. Keep the template's series identity, anchor, frequency,
+and release policy. Reject conflicting or partial bounds during construction.
+
+Each constructor assigns request IDs deterministically in construction order,
+unique within the returned tuple even if cutoffs or offsets repeat. When
+combining tuples, assign unique IDs across the batch. Callers can also build
+requests directly with their decision IDs. The reader preserves submitted IDs.
 
 Keep alignment separate from revision eligibility. For decision-time data,
 establish eligibility at each destination's cutoff and recorded version

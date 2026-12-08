@@ -55,7 +55,7 @@ ruff check alphaforge --select PLR0913 --config 'lint.pylint.max-args=5' --exit-
 | [`preview_pipeline` and `apply_pipeline`](../../alphaforge/pit/accessor.py) | 13 / 1 / 5 and 12 / 1 / 5 | Revisit forwarding after the run-writer ticket. Preserve the public window and resume semantics. |
 | [`DataContext.load`](../../alphaforge/data/context.py) | 12 / 2 / 1 | Keep the convenience method. New consumers with reusable queries can use `fetch(Query(...), policy=...)`, which has four named inputs. |
 | [`table_schema` and `event_table_schema`](../../alphaforge/data/public_web/schema_helpers.py) | 11 / 2 / 1 and 10 / 2 / 1 | Keep fine-grained schema fields explicit. Use narrower existing helpers where their defaults match the schema. |
-| [`melt_to_pit_format`](../../alphaforge/data/transforms/utils.py) | 7 / 7 / 7 | Check ordering at the two provider transform callers before proposing an interface change. |
+| [`melt_to_pit_format`](../../alphaforge/data/transforms/utils.py) | 7 / 7 / 7 | Both provider transform callers name all seven inputs. Defer changes until there is a clear benefit at those call sites. |
 
 In the [PIT slice design](active__pit-slice-selection.md), availability time
 and its boundary travel together as `PITCutoff`. `PITObservationBounds`
@@ -66,10 +66,11 @@ and the batch reader takes a single request collection.
 ## Implementation order
 
 Pick the earliest unfinished ticket with satisfied prerequisites. The
-run-writer slice goes first because each private writer has one caller and both
-share a clear failure invariant. The acquisition slice spans more source paths
-and needs receipt parity across each retained format. Both slices are
-maintenance work with no dependency on PIT slice delivery or release publication.
+run-writer slice goes first because the three call sites share a failure
+invariant. Include the release-anchored GDP wrapper, which uses the graph
+writer directly. The acquisition slice spans more source paths and needs
+receipt parity across each retained format. Both slices are maintenance work
+with no dependency on PIT slice delivery or release publication.
 
 | Order | Ticket | Scope | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
@@ -78,7 +79,8 @@ maintenance work with no dependency on PIT slice delivery or release publication
 
 Review each change for correctness and refactoring and abstraction before
 merging. For run metadata, compare run history, rollback, retry, resume and
-existing database reads for both writers. For receipts, characterize typed
+existing database reads for both writers and preserve the GDP wrapper's
+publication failure and retry check. For receipts, characterize typed
 metadata, serialized fields, persisted payload bytes and hashes, source
 coverage, and old record readback on representative paths. Verify the intended
 callers benefit from the narrower interfaces and check existing compatibility
