@@ -178,7 +178,11 @@ def test_gdpc1_release_graph_preserves_publication_when_metadata_fails(tmp_path,
 
         retry = apply_gdpc1_qoq_saar_rf_rel(pit, overwrite=True, incremental=True)
         assert retry.rows_written > 0
-        assert reader.execute(published_rows, params).fetchall() != previous
+        published = reader.execute(published_rows, params).fetchall()
+        assert published != previous
+        retry_run = pit.list_expression_graph_runs(retry.graph_id).set_index("run_id").loc[retry.run_id]
+        assert retry_run["rows_written"] == retry.rows_written
+        assert retry_run["max_output_asof"] == pd.Timestamp(max(row[1] for row in published), tz="UTC")
 
 
 def test_gdp_expression_graph_incremental_rerun_is_deterministic(tmp_path):

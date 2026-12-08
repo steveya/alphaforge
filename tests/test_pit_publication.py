@@ -164,9 +164,16 @@ def test_publication_rolls_back_and_retry_matches_uninterrupted(
                 retry = getattr(pit, f"apply_{kind}")(spec, **options)
             expected = getattr(uninterrupted, f"apply_{kind}")(spec, **options)
             assert retry.rows_written == expected.rows_written > 0
+            published = _derived(reopened_reader)
+            assert published == _derived(control) != baseline
             if composed:
                 assert retry.effective_start_asof == expected.effective_start_asof
-            assert _derived(reopened_reader) == _derived(control) != baseline
+                history = getattr(pit, f"list_{kind}_runs")("publication").set_index("run_id")
+                retry_run = history.loc[retry.run_id]
+                assert retry_run["rows_written"] == retry.rows_written
+                assert retry_run["max_output_asof"] == pd.Timestamp(
+                    max(row[2] for row in published), tz="UTC"
+                )
             assert len(reopened_reader.execute(read_successes).fetchall()) == 2
 
 
