@@ -14,6 +14,7 @@ from alphaforge.pit import (
     build_snapshot_tape,
     resolve_target_from_releases,
 )
+from alphaforge.pit._selection import PITCutoff
 from alphaforge.pit.exceptions import PITValidationWarning
 from alphaforge.pit.models import normalize_release_selection_policy
 
@@ -62,10 +63,10 @@ def _golden_cells(events, cutoff, policy):
 
 
 @pytest.mark.parametrize(
-    ("freq", "end_ref", "end_obs", "align"),
-    [("M", "2025-02", "2025-02-01", "month_end"), ("Q", "2025Q2", "2025-04-01", "quarter_end")],
+    ("freq", "end_obs", "align"),
+    [("M", "2025-02-01", "month_end"), ("Q", "2025-04-01", "quarter_end")],
 )
-def test_panel_and_tape_follow_the_same_anchor_and_release_rules(freq, end_ref, end_obs, align):
+def test_panel_and_tape_follow_the_same_anchor_and_release_rules(freq, end_obs, align):
     jan = pd.Timestamp("2025-01-01", tz="UTC")
     newer = pd.Timestamp(end_obs, tz="UTC")
     early, revision, late = (jan + pd.Timedelta(days=days) for days in (3, 9, 12))
@@ -79,8 +80,8 @@ def test_panel_and_tape_follow_the_same_anchor_and_release_rules(freq, end_ref, 
     }
     specs = tuple(
         SnapshotSeriesSpec(
-            "demo", alias=alias, start_ref="2025-01" if freq == "M" else "2025Q1",
-            end_ref=end_ref, freq=freq, obs_date_anchor="start", release_policy=policy,
+            "demo", alias=alias, start_ref="2025-01-01", end_ref=end_obs,
+            freq=freq, obs_date_anchor="start", release_policy=policy,
         )
         for alias, policy in policies.items()
     )
@@ -102,8 +103,6 @@ def test_panel_and_tape_follow_the_same_anchor_and_release_rules(freq, end_ref, 
 
 @pytest.mark.parametrize("base", ["1969-12-31T23:59:59.999999Z", "2025-01-04T12:00:00Z"])
 def test_selection_cutoff_applies_exact_and_off_grid_bounds(base):
-    from alphaforge.pit._selection import PITCutoff
-
     release = pd.Timestamp(base)
     obs = (release - pd.Timedelta(days=1)).floor("D")
     with duckdb.connect() as conn:
@@ -128,8 +127,6 @@ def test_selection_cutoff_applies_exact_and_off_grid_bounds(base):
 
 
 def test_invalid_new_cutoffs_fail_before_querying():
-    from alphaforge.pit._selection import PITCutoff
-
     for value in (pd.NaT, pd.Timestamp("2025-01-01")):
         with pytest.raises(PITContractError, match="timezone-aware"):
             PITCutoff(value)
@@ -137,9 +134,39 @@ def test_invalid_new_cutoffs_fail_before_querying():
         PITCutoff(pd.Timestamp("2025-01-01", tz="UTC"), "other")
 
 
-def test_newest_observation_is_chosen_before_applying_release_rank():
-    from alphaforge.pit._selection import PITCutoff
+def test_off_grid_bound_at_pandas_nanosecond_limit():
+    instant = pd.Timestamp.max.tz_localize("UTC")
+    stored = pd.Timestamp(instant.to_pydatetime(warn=False))
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        _persist_events(pit, [(stored, stored, None, "floor")])
+        cutoff = PITCutoff(instant, "exclusive")
+        matched = pit._select_snapshot_rows("demo", cutoff, bounds=(stored, stored), policy=("latest", None))
+        assert matched.rows["revision_id"].tolist() == ["floor"]
+        empty = pit._select_snapshot_rows("demo", cutoff, bounds=(instant, instant), policy=("latest", None))
+        assert empty.outcome == "no_match" and empty.rows.empty
 
+
+@pytest.mark.parametrize(
+    "policy", ["latest", "first", {"mode": "rank", "rank": 1}, {"mode": "horizon", "horizon": "3D"}],
+)
+def test_legacy_panel_and_tape_keep_missing_cutoffs_empty(policy):
+    obs = pd.Timestamp("2025-01-01", tz="UTC")
+    release = pd.Timestamp("2025-01-02", tz="UTC")
+    spec = SnapshotSeriesSpec("demo", release_policy=policy)
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        pit.upsert_pit_observations(pd.DataFrame({
+            "series_key": ["demo"], "obs_date": [obs], "asof_utc": [release], "value": [1.0],
+        }))
+        for missing_cutoff in (pd.NaT, None, "NaT"):
+            assert pit.build_snapshot_panel_long([spec], missing_cutoff).empty
+        tape = build_snapshot_tape(pit, PITTapeSpec((spec,), (release, pd.NaT)))
+        assert tape["step_asof_utc"].tolist() == [release]
+        assert _selected_cells(tape, "obs_date") == [(obs, release, 1.0)]
+
+
+def test_newest_observation_is_chosen_before_applying_release_rank():
     older, newer = pd.to_datetime(["2025-01-01", "2025-02-01"], utc=True)
     release = pd.Timestamp("2025-02-02", tz="UTC")
     with duckdb.connect() as conn:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Literal
 
 import pandas as pd
@@ -27,16 +26,6 @@ class PITCutoff:
             raise PITContractError("PIT cutoff must be a valid timezone-aware timestamp.")
         object.__setattr__(self, "at", at.tz_convert("UTC"))
 
-    def duckdb_bound(self) -> tuple[Literal["<=", "<"], datetime]:
-        """Compare microsecond storage against a cutoff at its original precision."""
-        floor = self.at.tz_localize(None).to_pydatetime(warn=False)
-        if self.boundary == "inclusive":
-            return "<=", floor
-        # When the cutoff is off-grid, the immediately preceding stored instant
-        # is eligible even for a strict comparison.
-        ceil = floor + timedelta(microseconds=1) if self.at.nanosecond else floor
-        return "<", ceil
-
 
 @dataclass(frozen=True)
 class ReleaseSelection:
@@ -52,7 +41,11 @@ def select_release_rows(
     observations: ObservationSelection = "all",
     exact_observation: bool = False,
 ) -> ReleaseSelection:
-    """Select whole events that have already passed observation and availability bounds."""
+    """Select events for one series, request, and store state.
+
+    Eligible events have passed observation and availability bounds and are
+    unique by observation and effective release timestamp.
+    """
     if eligible.empty:
         return ReleaseSelection(eligible, "no_match")
 

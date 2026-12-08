@@ -9,6 +9,7 @@ import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
@@ -226,10 +227,19 @@ def _run_storage_parameters(
     }
 
 
-def _inclusive_lower_bound(value: pd.Timestamp | None) -> pd.Timestamp | None:
+def _duckdb_timestamp(value: pd.Timestamp, *, round_up: bool = False) -> datetime:
+    """Bind a UTC-naive timestamp on DuckDB's microsecond grid."""
+    floor = value.to_pydatetime(warn=False)
+    return floor + timedelta(microseconds=1) if round_up and value.nanosecond else floor
+
+
+def _inclusive_lower_bound(value: pd.Timestamp | None) -> datetime | None:
     # Binding a pandas Timestamp through DuckDB drops sub-microsecond digits.
     # For a >= predicate, advance to the first representable stored timestamp.
-    return to_utc_naive(value).ceil("us") if value is not None else None
+    if value is None:
+        return None
+    normalized = to_utc_naive(value)
+    return normalized if pd.isna(normalized) else _duckdb_timestamp(normalized, round_up=True)
 
 
 @contextmanager
@@ -1383,20 +1393,23 @@ class PITAccessor:
                 end=end,
             )
 
-        selected = self._select_snapshot_rows(
-            series_key, PITCutoff(to_utc_aware(asof)), bounds=(start, end), policy=normalized,
-        ).rows
-        if selected.empty:
-            return pd.DataFrame(
-                {
-                    "obs_date": pd.Series(dtype="datetime64[ns, UTC]"),
-                    "source_asof_utc": pd.Series(dtype="datetime64[ns, UTC]"),
-                    "value": pd.Series(dtype="float64"),
-                }
-            )
+        # Existing panel and tape reads treat missing cutoffs as empty steps.
+        normalized_asof = to_utc_aware(asof)
+        if pd.notna(normalized_asof):
+            selected = self._select_snapshot_rows(
+                series_key, PITCutoff(normalized_asof), bounds=(start, end), policy=normalized,
+            ).rows
+            if not selected.empty:
+                return selected[["obs_date", "asof_utc", "value"]].rename(
+                    columns={"asof_utc": "source_asof_utc"}
+                )
 
-        return selected[["obs_date", "asof_utc", "value"]].rename(
-            columns={"asof_utc": "source_asof_utc"}
+        return pd.DataFrame(
+            {
+                "obs_date": pd.Series(dtype="datetime64[ns, UTC]"),
+                "source_asof_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+                "value": pd.Series(dtype="float64"),
+            }
         )
 
     def _select_snapshot_rows(
@@ -1409,7 +1422,11 @@ class PITAccessor:
         observations: ObservationSelection = "all",
     ) -> ReleaseSelection:
         start, end = bounds
-        comparison, bound = cutoff.duckdb_bound()
+        exclusive = cutoff.boundary == "exclusive"
+        # A strict comparison against the ceiling includes every stored instant
+        # below an off-grid cutoff and excludes a release exactly at the cutoff.
+        comparison = "<" if exclusive else "<="
+        bound = _duckdb_timestamp(to_utc_naive(cutoff.at), round_up=exclusive)
         filters = ["series_key = ?", f"asof_utc {comparison} ?"]
         params: list[object] = [series_key, bound]
         if start is not None:
