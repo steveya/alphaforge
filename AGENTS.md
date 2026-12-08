@@ -123,6 +123,15 @@ cleanup backlog notes that future agents rely on.
    repeated logic, and the cost of shared interfaces. Fix issues within the
    ticket's scope and record both reviews and the verification of any fixes in
    the handoff.
+3. Review new or expanded signatures with six or more named inputs, including
+   keyword-only inputs and generated public constructors. Look first for
+   required inputs, repeated parameter groups, and interchangeable positional
+   arguments. Reuse a domain object for inputs that share an invariant, or split
+   operations with different purposes. Keep keyword names and existing public
+   compatibility where callers rely on them. Record the rationale for a wide
+   signature when review identifies one. See the
+   [function signature audit](doc/plan/active__function-interface-refactoring.md)
+   for the advisory scan and examples.
 
 ## Repo Tracking Configuration
 
