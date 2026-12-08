@@ -446,6 +446,37 @@ scope. `coverage` describes that scope or reports `unknown` for live reads.
 A pin verifies retained data, including gaps. Provider coverage requires its
 own evidence.
 
+### Constructing slice requests
+
+- `snapshot_requests(series, cutoffs, observation_bounds=...)` reads the same
+  bounded observation window at each cutoff. Supply instant bounds or put
+  both reference endpoints on the series specification.
+- `observation_history_requests(series, observation, cutoffs)` follows one
+  observation over several decisions. A revision can appear at several
+  cutoffs. Use `get_revision_path_multi` for each actual release event once.
+- `maturity_requests(series, anchors, offsets, boundary=...)` evaluates each
+  observation at one or more elapsed durations from its supplied anchor.
+  Pass pairs of observation and timezone-aware anchor timestamp, then pandas
+  `Timedelta` offsets. The function adds offsets in UTC and returns requests in
+  observation order, then offset order. Resolve session calendars and retain
+  anchor evidence in the consumer before constructing requests.
+
+The history and maturity constructors require a series with neither
+reference endpoint set. Use a `RefPeriod` to apply the series' reference
+frequency and observation anchor, or a timezone-aware `Timestamp` to select
+one exact stored observation. Request IDs are deterministic within each
+returned tuple, including repeated cutoffs and offsets. Assign distinct IDs
+when combining schedules that would reuse an ID. All constructors return
+requests for either the live reader or the pinned reader.
+
+For a nowcast, choose feature cutoffs from the times forecasts were made,
+record the fit cutoff separately, and use a maturity grid to resolve target
+labels. A target selected ten days after its reference anchor can differ from
+the first recorded release. For a Currency Factors signal, use direct
+`PITSelectionRequest` objects when each formation date has a different
+age-bounded window. Record the signal cutoff and the formation timestamp
+separately. The earlier signal cutoff governs score eligibility.
+
 ## PIT contract versioning
 
 Use `alphaforge.__version__` to record the installed `steveya-alphaforge`

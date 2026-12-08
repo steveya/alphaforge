@@ -12,6 +12,13 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Slice request constructors
+
+The snapshot, observation-history and maturity helpers compile typed requests
+for `select_slices`. When migrating a loop, keep its observation convention
+and exact decision clock. Give requests unique IDs across combined
+schedules and use the returned request summaries to retain empty positions.
+
 ### Bounded slice batches
 
 `select_slices` adds a bounded batch reader for repeated decision cutoffs.

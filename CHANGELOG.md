@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added request constructors for fixed-window snapshots, exact-observation histories, and elapsed maturity grids.
 - Added bounded point-in-time slice batches from a committed DuckDB view or a verified replay pin, with per-request outcomes and source lineage.
 - Fixed staleness filling to preserve off-grid predecessors and their actual source dates. Added PIT alignment that preserves release lineage and explicit missing rows.
 - Fixed snapshot tapes to honor the configured reference frequency and observation anchor used by single-cutoff panels. [Snapshot panel and tape contract](docs/guides/pit-api-contract.md#vintage-union-and-snapshot-panel-contract).

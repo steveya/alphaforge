@@ -104,6 +104,7 @@ from .pit.queries import (
     coerce_ref_snapshot_query,
 )
 from .pit.ref_entity import make_ref_entity_id, parse_ref_entity_id
+from .pit.slices import maturity_requests, observation_history_requests, snapshot_requests
 from .pit.tasks import (
     build_snapshot_tape,
     first_vintage_snapshot,
@@ -296,6 +297,9 @@ __all__ = [
     "PITObservationBounds",
     "PITSelectionRequest",
     "PITSelectionResult",
+    "snapshot_requests",
+    "observation_history_requests",
+    "maturity_requests",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",

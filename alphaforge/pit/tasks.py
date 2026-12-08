@@ -5,6 +5,7 @@ from typing import Iterator, Mapping, Sequence
 
 import pandas as pd
 
+from ._selection import snapshot_bounds_from_spec
 from .accessor import PITAccessor, to_utc_aware, to_utc_naive
 from .alignment import forward_fill_with_staleness as forward_fill_with_staleness
 from .exceptions import PITContractError
@@ -424,7 +425,7 @@ def build_snapshot_tape(
     )
 
     series_windows = [
-        (series_spec, pit._snapshot_bounds_from_spec(series_spec))
+        (series_spec, snapshot_bounds_from_spec(series_spec))
         for series_spec in tape_spec.series_specs
     ]
     rows: list[pd.DataFrame] = []

@@ -69,6 +69,7 @@ from .resolvers import (
     RealtimeResolver,
     VintageResolver,
 )
+from .slices import maturity_requests, observation_history_requests, snapshot_requests
 from .target import (
     TargetPolicy,
     get_quarterly_release_observation_stream,
@@ -173,6 +174,9 @@ __all__ = [
     "PITObservationBounds",
     "PITSelectionRequest",
     "PITSelectionResult",
+    "snapshot_requests",
+    "observation_history_requests",
+    "maturity_requests",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",
