@@ -173,21 +173,24 @@ class FREDALFREDAdapter(PITAdapter):
         self, series_id: str, *, start: date, end: date, through: date,
     ) -> list[dict[str, Any]]:
         """Read bounded observations without clipping their original release dates."""
-        rows = self._request_rows(
-            f"{self.BASE_URL}/series/observations",
-            {
-                "series_id": series_id,
-                "api_key": self._api_key,
-                "file_type": "json",
-                "output_type": "1",
-                "realtime_start": "1776-07-04",
-                "realtime_end": through.isoformat(),
-                "observation_start": start.isoformat(),
-                "observation_end": end.isoformat(),
-            },
-            "observations",
-            verify_pagination=True,
-        )
+        try:
+            rows = self._request_rows(
+                f"{self.BASE_URL}/series/observations",
+                {
+                    "series_id": series_id,
+                    "api_key": self._api_key,
+                    "file_type": "json",
+                    "output_type": "1",
+                    "realtime_start": "1776-07-04",
+                    "realtime_end": through.isoformat(),
+                    "observation_start": start.isoformat(),
+                    "observation_end": end.isoformat(),
+                },
+                "observations",
+                verify_pagination=True,
+            )
+        except requests.RequestException:
+            raise SourceFetchError("FRED_ALFRED", "ALFRED revision period request failed") from None
         if any(not isinstance(row, dict) for row in rows):
             raise ValueError("ALFRED observations must be objects")
         return rows

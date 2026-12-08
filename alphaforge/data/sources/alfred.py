@@ -8,9 +8,9 @@ from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
-import requests
 
 from ...pit.adapters.fred import FREDALFREDAdapter
+from ...pit.exceptions import SourceFetchError
 from ..adapter import SourceAdapterBase
 from ..cache_layer import record_adapter_acquisition
 from ..contracts import (
@@ -121,11 +121,9 @@ class ALFREDRevisionAdapter(SourceAdapterBase):
             try:
                 periods = self._fred.fetch_revision_periods(series, start=start, end=end, through=through)
                 frame = _revision_frame(series, periods, start, end, through)
-            except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+            except (SourceFetchError, ValueError, TypeError, KeyError) as exc:
                 message = "ALFRED revision acquisition failed"
                 if not resolved.allow_partial:
-                    if isinstance(exc, requests.RequestException):
-                        raise DataFetchError(self.source_name, series, message) from None
                     raise DataFetchError(self.source_name, series, message) from exc
                 failures.append(FetchFailure(series, message, type(exc).__name__))
                 continue

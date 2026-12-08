@@ -1,9 +1,12 @@
 import json
+import traceback
+from datetime import date
 from unittest.mock import Mock
 
 import duckdb
 import pandas as pd
 import pytest
+import requests
 
 from alphaforge import PITAccessor, ingest_fetch_result
 from alphaforge.data.context import DataContext
@@ -12,7 +15,7 @@ from alphaforge.data.query import Query
 from alphaforge.data.sources.alfred import ALFRED_REVISIONS, ALFREDRevisionAdapter
 from alphaforge.data.sources.fred import FREDSourceAdapter
 from alphaforge.pit.adapters.fred import FREDALFREDAdapter
-from alphaforge.pit.exceptions import PITContractError, PITValidationError
+from alphaforge.pit.exceptions import PITContractError, PITValidationError, SourceFetchError
 
 
 def observation(start, end, value, *, day="2024-12-01"):
@@ -158,3 +161,20 @@ def test_revision_projection_and_order_with_multiple_entities(monkeypatch):
     assert list(result.data) == ["series_key", "obs_date", "asof_utc", "value"]
     assert result.data.series_key.tolist() == ["CPI", "GDP"]
     assert [item.entity for item in result.acquisitions] == ["GDP", "CPI"]
+
+
+def test_low_level_revision_transport_hides_api_key(monkeypatch):
+    api_key = "fixture-key"
+
+    def request(self, url, params):
+        raise requests.HTTPError(f"401 for {url}?api_key={params['api_key']}")
+
+    monkeypatch.setattr(FREDALFREDAdapter, "_request_with_retry", request)
+    with pytest.raises(SourceFetchError) as failure:
+        FREDALFREDAdapter(api_key).fetch_revision_periods(
+            "GDP", start=date(2024, 12, 1), end=date(2024, 12, 1), through=date(2025, 2, 15),
+        )
+    assert api_key not in "".join(traceback.format_exception(failure.value))
+    with pytest.raises(DataFetchError, match="ALFRED revision acquisition failed") as failure:
+        ALFREDRevisionAdapter(api_key).fetch(revisions_query())
+    assert api_key not in "".join(traceback.format_exception(failure.value))
