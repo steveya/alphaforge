@@ -1,7 +1,7 @@
 # Alphaforge function signature review
 
 Status: active. Last synced with Linear on 2026-12-07. Signature baseline
-`be3716d`. Begin this maintenance queue with ALP-68.
+`be3716d`. The next actionable ticket is ALP-67.
 
 ## Baseline
 
@@ -74,8 +74,12 @@ with no dependency on PIT slice delivery or release publication.
 
 | Order | Ticket | Scope | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
-| 1 | [ALP-68](https://linear.app/quant-macro/issue/ALP-68/pit-execution-consolidate-pipeline-and-expression-graph-run-metadata) | Group PIT pipeline and graph run writer inputs | In Progress | None outstanding |
+| 1 | [ALP-68](https://linear.app/quant-macro/issue/ALP-68/pit-execution-consolidate-pipeline-and-expression-graph-run-metadata) | Group PIT pipeline and graph run writer inputs | Done | None outstanding |
 | 2 | [ALP-67](https://linear.app/quant-macro/issue/ALP-67/pit-acquisition-group-receipt-inputs-and-reuse-dataset-contracts) | Group receipt evidence and reuse dataset contracts | Backlog | None outstanding |
+
+ALP-68 reduced each private writer from 16 inputs to six. Both independent
+reviews passed after the retry tests began checking stored output watermarks
+and row counts for all three callers. [PR #42](https://github.com/steveya/alphaforge/pull/42).
 
 Review each change for correctness and refactoring and abstraction before
 merging. For run metadata, compare run history, rollback, retry, resume and
