@@ -11,8 +11,10 @@ missing observation, or a revised result was selected.
 Use three independent coordinates for a series. Select an observation instant
 or reference period, apply an effective availability cutoff, and resolve the
 recorded store state from which revisions are eligible. Within that state,
-filter releases by the cutoff, choose a release for each in-scope observation,
-then select all requested observations or the newest reference observation.
+filter releases by the cutoff and group them by exact observation. For an
+all-observations request, apply the release rule to each group. For a
+newest-observation request, choose the newest group with an eligible event
+and apply the rule to that group.
 A late revision to January can appear in the release-event history while
 February still supplies a feature that asks for the newest reference period.
 
@@ -58,15 +60,18 @@ class PITSelectionRequest:
 class PITSelectionResult:
     rows: pd.DataFrame
     requests: pd.DataFrame
-    pit_version: str | None
+    pit_pin: str | None
+    recorded_version: RecordedStoreVersion | None  # added with commit-history support
 
-# On PITAccessor. Read the current committed state.
-pit.select_slices(requests: Sequence[PITSelectionRequest]) -> PITSelectionResult
+class PITAccessor:
+    def select_slices(
+        self, requests: Sequence[PITSelectionRequest]
+    ) -> PITSelectionResult: ...
 
-# On DatasetReplayStore. Resolve and verify the retained state before reading.
-archive.select_slices(
-    pit_version: str, requests: Sequence[PITSelectionRequest]
-) -> PITSelectionResult
+class DatasetReplayStore:
+    def select_slices(
+        self, pit_pin: str, requests: Sequence[PITSelectionRequest]
+    ) -> PITSelectionResult: ...
 ```
 
 Each request has one series and a unique caller-supplied ID. Cutoffs may repeat
@@ -80,48 +85,59 @@ An empty batch returns typed empty tables.
   observation repeats the same bound. Reject mixed reference and instant bounds.
   Resolve references with the declared frequency and start or end anchor.
   Keep the source observation identity when a presentation layer relabels periods.
+  Reject missing timestamps and reversed bounds. For microsecond storage,
+  round the inclusive observation lower bound up and the upper bound down.
 - Require timezone-aware availability cutoffs and normalize to UTC. Inclusive
   means the release at the cutoff is eligible. Exclusive supports pre-event
   reads. Compare against the actual stored precision. With microsecond
   storage, compare inclusive to the floor using `<=` and exclusive to the ceil
   using `<`. Never approximate the boundary by subtracting an arbitrary epsilon.
-- Resolve a single consistent read view per call, even if execution batches
-  the requests internally. An unpinned result reports a null `pit_version`.
-  The archive method reports the exact verified pin. It fails before reading
+- Resolve a single committed read view per call, even if execution batches
+  requests internally. Use a committed reader that excludes uncommitted
+  caller writes. An unpinned result has no pin or version identity.
+  The archive method reports the exact verified `pit_pin`. It fails before reading
   results if the pin is missing, altered, or the requested series, observation
   bounds, or upper cutoff exceed the pin's declared scope. A pin describes
   the frozen recorded rows, including gaps. Coverage claims about the
   provider require additional evidence.
 - `rows` is the long result. Include request ID, series key, requested cutoff
-  and cutoff boundary, exact selected observation, effective release time,
-  stored revision ID when present, and the value. Keep release evidence,
-  acquisition IDs, and recorded-version provenance accessible. Expose unknown
-  provenance explicitly. A selected missing value is a row. It retains the
-  original missing state and release identity.
+  and cutoff boundary, `source_obs_date`, `source_asof_utc`, revision ID,
+  value, and stored source lineage. Read raw release and receipt evidence
+  from the same view as the value. Preserve absent evidence as unknown.
+  A selected missing value is a row with its original release identity.
 - `requests` has one row per request with its normalized bounds, selected row
-  count, outcome, and coverage evidence. An empty interval has no synthetic
-  observation row. For a dense panel over a known calendar or universe, emit
-  explicit exact-observation requests so empty cells can be joined back by
-  request ID. Report absence in the recorded scope. Reserve claims about a
-  missing provider release for verified source coverage.
+  count, outcome, and coverage evidence. A newest-observation request also
+  reports its candidate observation when there is an eligible group. Use
+  `matched` for selected rows, `no_match` for no eligible selection, and
+  `rank_unavailable` for an exact or newest observation with eligible
+  events below the requested rank. A range with no result has no synthetic
+  observation row. Dense panels should enumerate exact observations and
+  join the results by request ID. Report absence in the recorded scope.
+  Reserve claims about a missing provider release for verified source coverage.
 
 For the new selection path, `first` and `rank` count recorded release events
 including explicit missing events. A requested rank that has yet to appear is
-unavailable. Label ranking over non-null values and the old frozen resolver's
-capped fallback remain separately named behaviors. A recorded first or third
-event qualifies as the provider's official first or third print only with
-complete early-history evidence. A same-release correction occupies the same
-logical release position at different recorded versions. If distinct logical
-events collide at the stored key, require disambiguation before ranking.
+unavailable. `latest_observation` names the newest observation that has an
+eligible event, even if its requested rank is unavailable or its selected value
+is missing. Falling back to an older period with that rank requires an explicit
+all-observations selection and reduction. Label ranking over non-null values
+and the old frozen resolver's capped fallback remain separately named
+behaviors. A recorded first or third event qualifies as the provider's official
+first or third print only with complete early-history evidence. A same-release
+correction occupies the same logical release position at different recorded
+versions. Detect collisions between distinct logical events at the supported
+ingestion boundary, before upsert can erase the distinction. Claims of
+provider rank on old data require separately retained identity evidence.
 
 The existing horizon is a bound relative to the stored observation anchor.
 For new maturity selections, require an explicit anchor and an offset type.
-Support reference-period end and a supplied series of timestamped events first.
-A first-release anchor can reuse the audited release path when the first event
-is established. Elapsed time uses a `Timedelta`. Session offsets use a named
-calendar and explicit decision clock. Pin the calendar policy and the resolved
-cutoffs in the recipe. Release-rank selection and fixed elapsed maturity may
-form different diagonals.
+The first constructor uses resolved UTC anchor timestamps. The caller derives
+them from reference-period ends or evidenced release events. A first-release
+anchor requires a release path with evidence for the first event. The first
+offset form is an elapsed `Timedelta`. For session offsets, callers supply the
+resolved decisions from a named calendar and explicit decision clock. Pin the
+anchor evidence, calendar policy, and resolved cutoffs in the recipe.
+Release-rank selection and fixed elapsed maturity may form different diagonals.
 
 ## Slice construction and alignment
 
@@ -129,9 +145,13 @@ Ship the single-state batch before adding convenience constructors. Functions
 can compile grids into `PITSelectionRequest` sequences without performing IO.
 
 ```python
-snapshot_requests(series, cutoffs)
-observation_history_requests(series, observation, cutoffs)
-maturity_requests(series, observations, *, anchor, offsets, calendar=None)
+def snapshot_requests(series, cutoffs, *, start_obs=None, end_obs=None): ...
+def observation_history_requests(series, observation, cutoffs): ...
+def maturity_requests(
+    series: SnapshotSeriesSpec,
+    anchors: Sequence[tuple[RefPeriod | pd.Timestamp, pd.Timestamp]],
+    offsets: Sequence[pd.Timedelta],
+) -> tuple[PITSelectionRequest, ...]: ...
 ```
 
 A rectangular strip expands requested observations and cutoffs. A maturity band
@@ -141,15 +161,18 @@ construct requests directly, for example with a cutoff derived from the prior
 session close and an observation window bounded by a maximum age. Preserve
 caller IDs through all paths.
 
-Keep alignment separate from revision eligibility. Apply freshness limits
-against a named clock, either the selected source observation or the effective
-release. A limit flags a selected row stale without falling back to another
-release. Backward alignment of an already eligible stream carries a complete
-selected row with its value, source observation, release clock, and status.
-A strict path preserves an explicit missing state. Legacy imputation choices
-remain explicit and carry the identity of the row that supplied the value.
-The first alignment change covers off-grid observations, explicit nulls,
-and exact tolerance boundaries.
+Keep alignment separate from revision eligibility. For decision-time data,
+establish eligibility at each destination's cutoff and recorded version
+before carrying any value. A later-created snapshot aligned onto earlier
+dates represents history visible at that snapshot's cutoff. Preserve that
+cutoff in the output. Apply freshness limits against a named clock, either
+the selected source observation or the effective release. A limit flags a
+selected row stale without falling back to another release. Backward alignment
+of eligible rows carries the full source identity, value, release clock, and
+status. A strict path preserves an explicit missing state. Legacy imputation
+choices remain explicit and carry the identity of the contributing row.
+Test off-grid observations, exact tolerance boundaries, explicit nulls, and
+a late revision or correction between destination decisions.
 
 ## Recorded store history
 
@@ -167,11 +190,17 @@ reuse its accepted application identity. A rollback exposes no new version.
 Reuse the bounded archive for frozen legacy baselines.
 
 ```python
-versions = history.list_versions(start=..., end=...)
-with history.open_version(versions[0].version_id) as pit:
-    old = pit.select_slices(requests)
-# The history reader attaches the resolved version to selection results.
+versions = history.list_versions(start_sequence=..., end_sequence=...)
+old = history.select_slices(versions[0].version_id, requests)
 ```
+
+`RecordedStoreVersion` carries a lineage ID, an opaque version ID, and
+commit sequence. It is distinct from a bounded archive digest. The history
+reader owns the selection over the resolved state and attaches the verified
+`recorded_version`. It applies the same bounds and unavailable-version checks
+as archive selection. A disposable accessor returned by `open_pit` can be
+written to, so a later read through it does not certify the original pin.
+The version-owning methods return verified provenance with the read itself.
 
 The first recorded-history gate uses exact committed IDs and sequence order.
 Resolver by wall-clock timestamp requires evidence of when a version became
@@ -206,6 +235,9 @@ These numbers are synthetic.
   panel and tape. Compare both modes of the cutoff boundary with exact and
   off-grid timestamp fixtures. Exercise missing release ranks, explicit
   missing or withdrawn values, empty bounded slices, and unknown coverage.
+- Give February three eligible releases and March one. A newest-period
+  request for rank three identifies March and returns `rank_unavailable`.
+  An all-periods request for that rank can still return February.
 - For Currency Factors, keep the signal cutoff distinct from the formation
   timestamp and apply observation-age limits before using a score. For a
   nowcast experiment, keep feature cutoff, fit cutoff, and label maturity
@@ -214,23 +246,26 @@ These numbers are synthetic.
 
 ## Delivery and review
 
-Deliver policy parity first, then batch retrieval and the shape constructors.
-The alignment fix and recorded-version work have separate gates. Preserve
-existing callers and compatibility choices during migration. Document precise
-behavior changes and keep the selection kernel shared by single and batched
-paths where the contracts agree.
+Deliver policy parity first. Reuse the reference-bound resolver that already
+honors the observation anchor, and characterize legacy rank rules separately.
+ALP-54 owns the single-state batch and archive wrapper. Shape constructors
+depend on that batch. The alignment fix and the first recorded-version writer
+have separate gates. The Currency Factors batch benchmark can encode
+observation-age limits as explicit bounds. Preserve existing compatibility
+choices during migration and keep selection shared where contracts agree.
 
 Benchmark matched narrow currency-score and wider nowcast windows. Compare
-values, source identities, release clocks, missing states, repeated request
-IDs versus repeated cutoffs, and staleness before measuring speed. Reject
-duplicate request IDs. Report cold and warm elapsed time, peak memory, and
+values, source identities, release clocks, missing states, repeated cutoffs
+with unique request IDs, and staleness before measuring speed. Test duplicate
+request IDs as separate validation failures. Report cold and warm elapsed time, peak memory, and
 store size separately. Set an optimization target from the measured serial
 baseline. Validate explicit pins offline and test an installed wheel after
 adding the public API.
 
 Review each implementation for correctness and for refactoring and abstraction.
 Each ticket closes after its tests, documented behavior, reviews and verified
-merge. The wave closes when an installed consumer reproduces a pinned slice
-and a late correction changes only the version that accepts it. Tagging and
+merge. The shape ticket owns the installed consumer's pinned slice check.
+The history ticket owns isolated reads across accepted versions. Both gates
+are required to close the wave. Tagging and
 publishing 1.0, broader checkpointing, and changing the storage engine are
 separate work.
