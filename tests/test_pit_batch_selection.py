@@ -161,13 +161,17 @@ def test_batch_and_pin_follow_the_callers_schema_and_reject_temp_shadow(tmp_path
         assert alternative.get_snapshot("score", request.cutoff.at).tolist() == [23.0]
         conn.execute("SELECT unnest([1, 2])")
         assert conn.fetchone() == (1,)
-        if hasattr(duckdb, "ResourceInUseException"):
+        try:
+            conn.sql("SELECT 1").fetchall()
+        except getattr(duckdb, "ResourceInUseException", ()):
             with pytest.raises(PITContractError, match="Finish reading pending DuckDB results"):
                 alternative.select_slices([request])
             with pytest.raises(PITContractError, match="Finish reading pending DuckDB results"):
                 store.capture_pit(alternative, bounds)
         else:
             assert alternative.select_slices([request]).rows["value"].tolist() == [23.0]
+            pending_pin = store.capture_pit(alternative, bounds)
+            assert store.select_slices(pending_pin, [request]).rows["value"].tolist() == [23.0]
         assert conn.fetchall() == [(2,)]
         assert alternative.select_slices([request]).rows["value"].tolist() == [23.0]
         pin = store.capture_pit(alternative, bounds)
