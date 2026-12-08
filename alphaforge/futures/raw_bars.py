@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, time, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
 
 import pandas as pd
 from pytz.exceptions import AmbiguousTimeError
@@ -58,6 +59,28 @@ RAW_BAR_DATASET_SPECS: dict[str, _BarDatasetSpec] = {
 
 def _maybe_dir(path: Path) -> Path | None:
     return path if path.exists() and path.is_dir() else None
+
+
+def _fx_raw_starts(raw: pd.DataFrame) -> pd.Series:
+    return pd.to_datetime(
+        raw["trade_date"].str.strip() + " " + raw["trade_time"].str.strip(),
+        format="%Y%m%d %H:%M:%S",
+        errors="coerce",
+    )
+
+
+def _file_identity(path: Path) -> tuple[int, int, int]:
+    status = path.stat()
+    return (status.st_ino, status.st_size, status.st_mtime_ns)
+
+
+@dataclass(frozen=True)
+class FirstRateCloseMarks:
+    """Close observations and the identity of their archived source file."""
+
+    data: pd.DataFrame
+    source_file: str
+    sha256: str
 
 
 def _localize_bar_starts(
@@ -230,6 +253,64 @@ class FirstRateBarsAdapter(SourceAdapterBase):
             acquisitions=tuple(acquisitions),
         )
 
+    def read_fx_close_marks(
+        self,
+        pair: str,
+        *,
+        bar_starts: Sequence[time],
+        start: date | None = None,
+        end: date | None = None,
+    ) -> FirstRateCloseMarks:
+        """Read exact local FX bar starts and expose their close availability in UTC.
+
+        Date bounds are inclusive on the source calendar. Missing requested
+        bars stay absent. This reads the archived file without caching full
+        intraday histories and returns the SHA-256 of the corresponding bytes.
+        """
+        if not bar_starts or any(t.tzinfo is not None or t.microsecond for t in bar_starts):
+            raise ValueError("Provide local bar-start clocks at whole-second precision")
+        clocks = {t.isoformat() for t in bar_starts}
+        if len(clocks) != len(bar_starts) or (start is not None and end is not None and start > end):
+            raise ValueError("Provide unique bar-start clocks and ordered date bounds")
+        files = self._entity_files.get("fx.contract_price_5m", {})
+        if pair not in files:
+            raise FileNotFoundError(f"First Rate FX archive has no source for {pair}")
+        path = files[pair]
+        identity = _file_identity(path)
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+
+        raw = read_bar_text(
+            path, time_columns=["trade_date", "trade_time"],
+            value_columns=["open", "high", "low", "close", "volume"],
+        )
+        if _file_identity(path) != identity:
+            raise ValueError(f"First Rate archive changed during read: {path}")
+        raw = raw.loc[raw["trade_time"].astype(str).str.strip().isin(clocks)]
+        starts = _fx_raw_starts(raw)
+        if starts.isna().any():
+            raise ValueError(f"Found unparsable timestamps in {path}")
+        mask = pd.Series(True, index=starts.index)
+        if start is not None:
+            mask &= starts.dt.normalize().ge(pd.Timestamp(start))
+        if end is not None:
+            mask &= starts.dt.normalize().le(pd.Timestamp(end))
+        starts = starts.loc[mask]
+        local = _localize_bar_starts(starts, timezone=self.config.source_timezone)
+        utc = local.dt.tz_convert("UTC")
+        if utc.duplicated().any():
+            raise ValueError(f"Duplicate close timestamps in {path}")
+        frame = pd.DataFrame({
+            "bar_start_local": local,
+            "bar_start_utc": utc,
+            "available_at_utc": utc + pd.Timedelta(minutes=self.config.bar_minutes),
+            "close": raw.loc[mask, "close"].astype(float),
+        })
+        return FirstRateCloseMarks(frame.sort_values("bar_start_utc").reset_index(drop=True),
+                                   path.name, digest.hexdigest())
+
     def _discover_entity_files(self, source_dir: Path) -> dict[str, Path]:
         entity_files: dict[str, Path] = {}
         for path in sorted(source_dir.glob(f"*{_FULL_FILE_SUFFIX}")):
@@ -250,13 +331,7 @@ class FirstRateBarsAdapter(SourceAdapterBase):
                 time_columns=["trade_date", "trade_time"],
                 value_columns=value_columns,
             )
-            raw_ts = pd.to_datetime(
-                raw["trade_date"].astype(str).str.strip()
-                + " "
-                + raw["trade_time"].astype(str).str.strip(),
-                format="%Y%m%d %H:%M:%S",
-                errors="coerce",
-            )
+            raw_ts = _fx_raw_starts(raw)
         else:
             raw = read_bar_text(path, time_columns=["timestamp"], value_columns=value_columns)
             raw_ts = pd.to_datetime(raw["timestamp"], errors="coerce")

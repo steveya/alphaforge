@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added exact local-clock First Rate FX close selection with UTC bar availability and source archive hashes.
 - Renamed the Python distribution to `steveya-alphaforge`. Applications continue to use `import alphaforge`. The installation guide covers the transition to first-party GitHub release artifacts.
 
 - Documented a verified, commit-pinned GitHub installation and removed links to the unrelated PyPI distribution.
