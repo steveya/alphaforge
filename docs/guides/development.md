@@ -97,7 +97,8 @@ gh workflow run release.yml --repo steveya/alphaforge --ref "$release_tag"
 ```
 
 After the tagged run passes, use its run ID in the download command above. From
-the repository checkout with the verified tag, create the draft with those files.
+the repository checkout with the verified tag, prepare the release notes from
+the corresponding changelog section and create the draft with those files.
 
 ```bash
 (cd "$artifact_dir" && shasum -a 256 -c SHA256SUMS) &&
@@ -105,12 +106,11 @@ the repository checkout with the verified tag, create the draft with those files
     gh release create "$release_tag" "$artifact_dir"/* --repo steveya/alphaforge --verify-tag --draft --notes-file RELEASE_NOTES.md
 ```
 
-During the distribution transition, nowcast-data, backtester, and positioning
-use the same full Alphaforge Git commit in their requirements. Positioning
-also pins the backtester revision with that dependency. Update the pins
-together when adopting a subsequent artifact, and resolve the combined graph
-in a fresh environment. Check both the direct and transitive requirements
-before replacing the verified installation instructions with the new wheel.
+In the verified consumer graph, nowcast-data and positioning use the same
+Alphaforge Git commit. Positioning pins a backtester revision that declares
+that same Alphaforge commit. Resolve direct and transitive requirements in
+a fresh environment when updating those pins to adopt a new artifact.
+
 To rehearse compatibility before updating consumer manifests, first resolve
 and record the declared Git pins in a fresh test environment. Reinstall only
 Alphaforge with `python -m pip install --force-reinstall --no-deps /path/to/verified-wheel.whl`.
