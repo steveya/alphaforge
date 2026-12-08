@@ -4,6 +4,7 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from alphaforge.futures import (
@@ -16,6 +17,7 @@ from alphaforge.futures import (
 
 FIXTURE = Path(__file__).parent / "fixtures" / "futures_reference_pilot.json"
 CUTOFF = "2026-02-05T15:00:00Z"
+DELIVERY_CUTOFF = "2026-02-24T06:00:00Z"
 
 
 def _write(tmp_path, data):
@@ -35,7 +37,9 @@ def test_pilot_contract_terms_and_first_rate_aliases():
     assert es.settlement == "cash"
     assert es.first_notice_date is None
     assert es.last_trade_at.isoformat() == "2026-06-18T13:30:00+00:00"
-    zn = catalog.resolve_alias("first_rate_futures", "ZN_H26", as_of=CUTOFF)
+    with pytest.raises(LookupError, match="alias"):
+        catalog.resolve_alias("first_rate_futures", "ZN_H26", as_of=CUTOFF)
+    zn = catalog.resolve_alias("first_rate_futures", "ZN_H26", as_of=DELIVERY_CUTOFF)
     assert zn.first_position_date == date(2026, 2, 26)
     assert zn.first_notice_date == date(2026, 2, 27)
     assert zn.first_delivery_date == date(2026, 3, 2)
@@ -44,12 +48,14 @@ def test_pilot_contract_terms_and_first_rate_aliases():
     assert zn.parse_price("112-16+") == Decimal("112.515625")
     assert zn.parse_price("112-165") == zn.parse_price("112.515625")
     assert zn.parse_price("112-16") == Decimal("112.5")
+    assert zn.parse_price("112-160") == zn.parse_price("112'160") == Decimal("112.5")
     with localcontext() as context:
         context.prec = 2
         assert zn.tick_value == Decimal("15.625")
         assert zn.parse_price("112-16+") == Decimal("112.515625")
-    cl = catalog.resolve_alias("first_rate_futures", "CL_J26", as_of=CUTOFF)
+    cl = catalog.resolve_alias("first_rate_futures", "CL_J26", as_of=DELIVERY_CUTOFF)
     assert cl.tick_value == Decimal("10")
+    assert cl.first_notice_date == date(2026, 3, 24)
     assert cl.parse_price("-37.63") == Decimal("-37.63")
     fesx = catalog.resolve_alias("first_rate_futures", "FESX_H26", as_of=CUTOFF)
     assert fesx.contract_id.venue == "EUREX"
@@ -181,3 +187,51 @@ def test_reject_malformed_normalized_reference(tmp_path, table, changes, error):
     data[table][0].update(changes)
     with pytest.raises(ValueError, match=error):
         FuturesReference.read(_write(tmp_path, data))
+
+
+def test_submicrosecond_timestamps_cannot_round_back_across_cutoffs(tmp_path):
+    data = json.loads(FIXTURE.read_bytes())
+    data["contracts"][0]["available_at"] = "2026-01-02T00:00:00.0000001Z"
+    with pytest.raises(ValueError, match="microsecond"):
+        FuturesReference.read(_write(tmp_path, data))
+    catalog = FuturesReference.read(FIXTURE)
+    for cutoff in ("2026-02-05T15:00:00.0000001Z", pd.Timestamp("2026-02-05T15:00:00.0000001Z")):
+        with pytest.raises(ValueError, match="microsecond"):
+            catalog.resolve_alias("first_rate_futures", "ES_M26", as_of=cutoff)
+    assert catalog.resolve_alias("first_rate_futures", "ES_M26", as_of="2026-02-05T15:00:00.1Z")
+
+
+@pytest.mark.parametrize("offset", ["+00:60", "-24:00", "-00:00"])
+def test_malformed_or_unknown_offsets_are_rejected_instead_of_normalized(offset):
+    reference = FuturesReference.read(FIXTURE)
+    with pytest.raises(ValueError, match="timezone|UTC offset"):
+        reference.resolve_alias(
+            "first_rate_futures", "ES_M26", as_of=f"2026-02-05T15:00:00{offset}"
+        )
+
+
+def test_session_rejects_an_interval_that_opens_multiple_days_early(tmp_path):
+    data = json.loads(FIXTURE.read_bytes())
+    data["sessions"][1]["intervals"][0][0] = "2026-03-01T17:00:00-06:00"
+    with pytest.raises(ValueError, match="preceding day"):
+        FuturesReference.read(_write(tmp_path, data))
+
+
+def test_contract_and_session_must_agree_on_calendar_timezone(tmp_path):
+    data = json.loads(FIXTURE.read_bytes())
+    data["sessions"][1]["exchange_timezone"] = "Europe/Berlin"
+    with pytest.raises(ValueError, match="Conflicting exchange timezones"):
+        FuturesReference.read(_write(tmp_path, data))
+
+
+def test_public_records_round_trip_through_json_without_decimal_or_timezone_loss(tmp_path):
+    old = FuturesReference.read(FIXTURE)
+    spec = old.resolve_alias("first_rate_futures", "ZN_H26", as_of=DELIVERY_CUTOFF)
+    session = old.session("EUREX.FESX", date(2026, 4, 3), as_of=CUTOFF)
+    file = _write(
+        tmp_path,
+        {"schema_version": 1, "contracts": [spec.to_record()], "sessions": [session.to_record()]},
+    )
+    replay = FuturesReference.read(file)
+    assert replay.get(spec.contract_id, as_of=DELIVERY_CUTOFF) == spec
+    assert replay.session(session.calendar, session.session_date, as_of=CUTOFF) == session

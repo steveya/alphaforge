@@ -16,8 +16,8 @@
     {
       "venue": "CBOT", "root": "ZN", "delivery_month": "2026-03",
       "effective_from": "2025-12-01T00:00:00Z",
-      "available_at": "2026-01-02T00:00:00Z",
-      "source": "https://www.cmegroup.com/trading/interest-rates/files/us-treasury-futures-delivery-process.pdf",
+      "available_at": "2026-02-24T06:00:00Z",
+      "source": "https://www.cmegroup.com/content/dam/cmegroup/notices/clearing/2026/02/chadv26-080.pdf",
       "aliases": {"first_rate_futures": "ZN_H26"},
       "calendar": "CBOT.ZN", "exchange_timezone": "America/Chicago", "currency": "USD", "quote_unit": "treasury_point",
       "price_format": "treasury_32nds", "multiplier": "1000", "tick_size": "0.015625",
@@ -29,14 +29,14 @@
     {
       "venue": "NYMEX", "root": "CL", "delivery_month": "2026-04",
       "effective_from": "2025-12-01T00:00:00Z",
-      "available_at": "2026-01-02T00:00:00Z",
-      "source": "https://www.cmegroup.com/rulebook/NYMEX/2/200.pdf",
+      "available_at": "2026-02-24T06:00:00Z",
+      "source": "https://www.cmegroup.com/content/dam/cmegroup/notices/clearing/2026/02/chadv26-080.pdf",
       "aliases": {"first_rate_futures": "CL_J26"},
       "calendar": "NYMEX.CL", "exchange_timezone": "America/Chicago", "currency": "USD", "quote_unit": "usd_per_barrel",
       "price_format": "decimal", "multiplier": "1000", "tick_size": "0.01",
       "last_trade_at": "2026-03-20T13:30:00-05:00", "expiry_date": "2026-03-20",
       "settlement": "physical",
-      "first_position_date": null, "first_notice_date": null, "first_delivery_date": "2026-04-01"
+      "first_position_date": null, "first_notice_date": "2026-03-24", "first_delivery_date": "2026-04-01"
     },
     {
       "venue": "EUREX", "root": "FESX", "delivery_month": "2026-03",

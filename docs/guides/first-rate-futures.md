@@ -158,7 +158,7 @@ from alphaforge.futures import FuturesReference
 
 reference = FuturesReference.read(Path("reference.json"))
 spec = reference.resolve_alias(
-    "first_rate_futures", "ZN_H26", as_of="2026-02-05T15:00:00Z"
+    "first_rate_futures", "ZN_H26", as_of="2026-02-24T15:00:00Z"
 )
 print(spec.contract_id, spec.parse_price("112-16+"), spec.tick_value)
 ```
@@ -169,6 +169,9 @@ and a `sessions` array. The repository's
 ES, ZN, CL and FESX. Its examples are bounded and the availability clocks are
 test inputs. Use a dated, frozen source export for historical or paper
 execution.
+The ZN and CL delivery dates can be checked against the
+[February 23 CME Clearing memo](https://www.cmegroup.com/content/dam/cmegroup/notices/clearing/2026/02/chadv26-080.pdf)
+and the [Treasury delivery guide](https://www.cmegroup.com/trading/interest-rates/files/us-treasury-futures-delivery-process.pdf).
 
 Each contract row supplies:
 
@@ -177,7 +180,8 @@ Each contract row supplies:
   source or broker namespaces to their exact dated symbols.
 - `effective_from`, optional `effective_until`, `available_at`, optional
   `published_at`, and a `source` reference. Timestamps must carry a UTC
-  offset. At a decision, the reader uses the latest effective version known
+  offset and have at most six digits after the seconds field. At a decision,
+  the reader uses the latest effective version known
   by that time. A newer effective row supersedes the older row, and the
   lookup fails once the newer row ends unless another version applies.
 - `calendar`, `exchange_timezone` (IANA name), `currency`, `quote_unit`,
@@ -195,8 +199,13 @@ Each contract row supplies:
 Each session row supplies `calendar`, `exchange_timezone`, `session_date`,
 `source`, `available_at`, optional `published_at`, and an ordered list of
 half-open `intervals` as `[open, close]` timestamp pairs. An empty list
-represents a known closure. A missing session raises `LookupError`. Query
+represents a known closure. An open session spans its exchange-local
+date and optionally the preceding local date. A calendar identifier
+uses one exchange timezone across contract and session rows.
+A missing session raises `LookupError`. Query
 using `reference.session(spec.calendar, session_date, as_of=decision_at)`.
+Use `spec.to_record()` or `session.to_record()` when serializing a selected
+version into a decision artifact.
 
 Contract lookups also return terms for expired positions. The order planner
 uses the returned session, last-trade and delivery facts to apply its own

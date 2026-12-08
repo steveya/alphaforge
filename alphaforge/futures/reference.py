@@ -5,18 +5,23 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from hashlib import sha256
+from itertools import chain
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
-_TREASURY_PRICE = re.compile(r"(-?)([0-9]+)[-']([0-9]{2})([+5])?")
+_TIMESTAMP = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:\.([0-9]{1,6}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+_TREASURY_PRICE = re.compile(r"(-?)([0-9]+)[-']([0-9]{2})([+50])?")
 _DELIVERY_FIELDS = ("first_position_date", "first_notice_date", "first_delivery_date")
 _COMMON_FIELDS = {"available_at", "source", "calendar", "exchange_timezone"}
 _SPEC_FIELDS = (
@@ -49,9 +54,20 @@ def _label(value: object, field: str) -> str:
 
 def _utc(value: object, field: str) -> datetime:
     if isinstance(value, str):
-        value = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        match = _TIMESTAMP.fullmatch(value)
+        if match is None:
+            raise ValueError(
+                f"{field} requires an ISO timestamp with timezone and microsecond precision or coarser"
+            )
+        wall, fraction, offset = match.groups()
+        if offset == "-00:00":
+            raise ValueError(f"{field} requires a known UTC offset")
+        seconds = f".{fraction.ljust(6, '0')}" if fraction else ""
+        value = datetime.fromisoformat(f"{wall}{seconds}{'+00:00' if offset == 'Z' else offset}")
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise ValueError(f"{field} requires an explicit timezone offset")
+    if getattr(value, "nanosecond", 0):
+        raise ValueError(f"{field} does not support sub-microsecond precision")
     return value.astimezone(timezone.utc)
 
 
@@ -176,9 +192,25 @@ class FuturesContractSpec:
                     raise ValueError("Treasury price has an invalid 32nds component")
                 with localcontext() as context:
                     context.prec = len(whole) + 8
-                    price = Decimal(whole) + Decimal(2 * numerator + bool(half)) / 64
+                    price = Decimal(whole) + Decimal(2 * numerator + (half in ("+", "5"))) / 64
                     return -price if sign else price
         return _decimal(value, "price")
+
+    def to_record(self) -> dict[str, Any]:
+        """Return a JSON-ready normalized row with exact decimal strings."""
+        row = asdict(replace(self, aliases=dict(self.aliases)))
+        identity = row.pop("contract_id")
+        return {
+            **identity,
+            **{
+                key: value.isoformat()
+                if isinstance(value, date)
+                else str(value)
+                if isinstance(value, Decimal)
+                else value
+                for key, value in row.items()
+            },
+        }
 
 
 def _contract(row: dict[str, Any]) -> FuturesContractSpec:
@@ -265,6 +297,18 @@ class FuturesSession:
         utc = _utc(instant, "instant")
         return any(start <= utc < end for start, end in self.intervals)
 
+    def to_record(self) -> dict[str, Any]:
+        """Return a JSON-ready normalized row with intervals in UTC."""
+        return {
+            "calendar": self.calendar,
+            "session_date": self.session_date.isoformat(),
+            "exchange_timezone": self.exchange_timezone,
+            "published_at": self.published_at.isoformat() if self.published_at else None,
+            "available_at": self.available_at.isoformat(),
+            "source": self.source,
+            "intervals": [[start.isoformat(), end.isoformat()] for start, end in self.intervals],
+        }
+
 
 def _session(row: dict[str, Any]) -> FuturesSession:
     _check_fields(row, _SESSION_FIELDS, "published_at")
@@ -280,10 +324,13 @@ def _session(row: dict[str, Any]) -> FuturesSession:
         raise ValueError("Session intervals must be ordered and nonoverlapping")
     zone = _exchange_zone(row)
     day = _date(row["session_date"], "session_date")
-    if intervals and (intervals[-1][1] - timedelta(microseconds=1)).astimezone(zone).date() != day:
-        raise ValueError(
-            "Final session interval must end on the declared exchange-local session date"
-        )
+    if intervals:
+        first_day = intervals[0][0].astimezone(zone).date()
+        last_day = (intervals[-1][1] - timedelta(microseconds=1)).astimezone(zone).date()
+        if last_day != day or (day - first_day).days not in (0, 1):
+            raise ValueError(
+                "Intervals must span only the exchange-local session date and preceding day"
+            )
     published, available = _provenance_clocks(row)
     return FuturesSession(
         calendar=_label(row["calendar"], "calendar"),
@@ -326,27 +373,34 @@ class FuturesReference:
         sessions: dict[tuple[str, date], list[FuturesSession]] = defaultdict(list)
         seen_contracts: set[tuple[FuturesContractId, datetime, datetime]] = set()
         seen_sessions: set[tuple[str, date, datetime]] = set()
-        try:
-            for row in _records(payload["contracts"], "contracts"):
-                spec = _contract(row)
-                contract_key = (spec.contract_id, spec.effective_from, spec.available_at)
-                if contract_key in seen_contracts:
-                    raise ValueError(
-                        "Duplicate contract version for the same effective and availability clocks"
-                    )
-                seen_contracts.add(contract_key)
-                contracts[spec.contract_id].append(spec)
-                for alias in spec.aliases.items():
-                    aliases[alias].add(spec.contract_id)
-            for row in _records(payload["sessions"], "sessions"):
-                session = _session(row)
-                session_key = (session.calendar, session.session_date, session.available_at)
-                if session_key in seen_sessions:
-                    raise ValueError("Duplicate session version for the same availability clock")
-                seen_sessions.add(session_key)
-                sessions[(session.calendar, session.session_date)].append(session)
-        except KeyError as exc:
-            raise ValueError(f"Missing required futures reference field: {exc.args[0]}") from exc
+        for row in _records(payload["contracts"], "contracts"):
+            spec = _contract(row)
+            contract_key = (spec.contract_id, spec.effective_from, spec.available_at)
+            if contract_key in seen_contracts:
+                raise ValueError(
+                    "Duplicate contract version for the same effective and availability clocks"
+                )
+            seen_contracts.add(contract_key)
+            contracts[spec.contract_id].append(spec)
+            for alias in spec.aliases.items():
+                aliases[alias].add(spec.contract_id)
+        for row in _records(payload["sessions"], "sessions"):
+            session = _session(row)
+            session_key = (session.calendar, session.session_date, session.available_at)
+            if session_key in seen_sessions:
+                raise ValueError("Duplicate session version for the same availability clock")
+            seen_sessions.add(session_key)
+            sessions[(session.calendar, session.session_date)].append(session)
+        zones: dict[str, str] = {}
+        records: Iterator[FuturesContractSpec | FuturesSession] = chain(
+            chain.from_iterable(contracts.values()), chain.from_iterable(sessions.values())
+        )
+        for record in records:
+            if (
+                zones.setdefault(record.calendar, record.exchange_timezone)
+                != record.exchange_timezone
+            ):
+                raise ValueError(f"Conflicting exchange timezones for calendar {record.calendar}")
         return cls(
             digest,
             MappingProxyType({key: tuple(rows) for key, rows in contracts.items()}),
