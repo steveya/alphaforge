@@ -4,13 +4,13 @@ Status: active. Last synced with Linear on 2026-12-07.
 
 The release sequence builds on the [merged loader and PIT hardening](https://github.com/steveya/alphaforge/pull/14). The first tagged release establishes the supported load and ingestion workflows. The first major release makes a published dataset reproducible from pinned inputs.
 
-The next 0.1 step is to tag and publish the approved distribution. [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-ship-the-supported-alphaforge-loader-and-pit-workflows).
+The next 1.0 ticket specifies source availability and acquired-version identity. [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version).
 
 The distribution rename and downstream migration landed, with two consumers pinned to the verified pre-rename commit. [Alphaforge PR #24](https://github.com/steveya/alphaforge/pull/24).
 
 ## 0.1 — Dependable loader and PIT workflows
 
-Release parent [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-ship-the-supported-alphaforge-loader-and-pit-workflows). Preserve existing consumer behavior while fixing acquisition availability, whole-run publication, and provenance. The existing ALP-32 queue covers broader adapter migration.
+The 0.1 release parent is Done. The release preserves existing consumer behavior while fixing acquisition availability, whole-run publication, and provenance. The existing ALP-32 queue covers broader adapter migration. [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-ship-the-supported-alphaforge-loader-and-pit-workflows).
 
 | Order | Ticket | Work | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ Release parent [ALP-43](https://linear.app/quant-macro/issue/ALP-43/release-01-s
 
 The installed-wheel gate passed for FRED selection, timestamped DTCC ingestion, local First Rate artifacts, Ezoic cache clocks, and single-writer PIT publication. The verified DuckDB floor is 1.4.4. [Validation PR #27](https://github.com/steveya/alphaforge/pull/27).
 
-Build and verify the tagged wheel and source archive before publishing. Close the release parent after the approved tag, distribution, upgrade instructions, and release notes are available. [Maintainer release procedure](../../docs/guides/development.md#release-artifacts).
+Published `v0.1.0` with the verified wheel, source archive, checksums, and source commit. The tagged workflow checks, downstream integrations, and installation from the public release passed. [GitHub Releases](https://github.com/steveya/alphaforge/releases/tag/v0.1.0) · [Tagged Actions run](https://github.com/steveya/alphaforge/actions/runs/47984006126).
 
 ## 1.0 — Pinned research replay
 
