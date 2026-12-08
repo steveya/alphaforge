@@ -50,11 +50,14 @@ build check for pull requests.
 For a release rehearsal, dispatch `release.yml` at the approved candidate
 branch or use the artifact from a reviewed pull request. Download
 `steveya-alphaforge-dist` from the chosen Actions run. Verify `SOURCE_COMMIT`
-against the run's commit and check the files before upload.
+against the reviewed head and check the files before upload. Pull request
+artifacts build from the PR branch head. The test matrix runs on the merge
+result.
 
 ```bash
-gh run download RUN_ID --repo steveya/alphaforge --name steveya-alphaforge-dist --dir dist
-(cd dist && shasum -a 256 -c SHA256SUMS)
+artifact_dir=$(mktemp -d)
+gh run download RUN_ID --repo steveya/alphaforge --name steveya-alphaforge-dist --dir "$artifact_dir"
+(cd "$artifact_dir" && shasum -a 256 -c SHA256SUMS)
 ```
 
 Stage and download a draft release when exercising the upload path. Use a
@@ -65,12 +68,21 @@ After the installed-wheel release gate approves the candidate, the repository
 maintainer creates the version tag on the approved commit, dispatches
 `release.yml` at that tag, and repeats the digest and provenance checks for
 the tagged artifacts. The version in the wheel and source archive must match
-the tag. Attach those artifacts to the draft release, review the release notes
-and assets, then publish the approved release.
+the tag. Download the tagged run into a new directory and verify its
+`SOURCE_COMMIT` before attaching the artifacts to the draft. Review the
+release notes and assets, then publish the approved release.
 
 ```bash
-gh workflow run release.yml --repo steveya/alphaforge --ref vX.Y.Z
-gh release create vX.Y.Z dist/* --repo steveya/alphaforge --verify-tag --draft --notes-file RELEASE_NOTES.md
+release_tag=vX.Y.Z
+gh workflow run release.yml --repo steveya/alphaforge --ref "$release_tag"
+```
+
+After the tagged run passes, use its run ID in the download command above. From
+the repository checkout with the verified tag, create the draft with those files.
+
+```bash
+test "$(cat "$artifact_dir/SOURCE_COMMIT")" = "$(git rev-parse "${release_tag}^{commit}")" &&
+    gh release create "$release_tag" "$artifact_dir"/* --repo steveya/alphaforge --verify-tag --draft --notes-file RELEASE_NOTES.md
 ```
 
 During the distribution transition, nowcast-data, backtester, and positioning

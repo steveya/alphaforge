@@ -25,9 +25,12 @@ def main() -> None:
         raise SystemExit("Distribution homepage does not identify the Alphaforge repository")
     if dist.version != alphaforge.__version__:
         raise SystemExit("Import version differs from installed distribution metadata")
-    if Path(alphaforge.__file__).resolve() != Path(
-        dist.locate_file("alphaforge/__init__.py")
-    ).resolve():
+    package_file = "alphaforge/__init__.py"
+    owned = {path.as_posix() for path in dist.files or ()}
+    if (
+        package_file not in owned
+        or Path(alphaforge.__file__).resolve() != Path(dist.locate_file(package_file)).resolve()
+    ):
         raise SystemExit("The alphaforge import did not come from the installed wheel")
 
     entries = {entry.name: entry for entry in dist.entry_points if entry.group == ADAPTER_GROUP}
@@ -37,7 +40,7 @@ def main() -> None:
         entry.load()
     for path in RESOURCES:
         resource = resources.files("alphaforge").joinpath("/".join(path))
-        if not resource.read_bytes():
+        if "/".join(("alphaforge", *path)) not in owned or not resource.read_bytes():
             raise SystemExit(f"Missing packaged resource: {'/'.join(path)}")
     print(f"Verified {DISTRIBUTION} {dist.version}, import, resources, and adapter entry points")
 
