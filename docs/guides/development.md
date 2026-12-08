@@ -39,9 +39,43 @@ python -m build
 python -m twine check dist/*
 ```
 
-## Release flow
+## Release artifacts
 
-1. Update changelog.
-2. Create a tag `vX.Y.Z`.
-3. Push the tag.
-4. GitHub Actions release workflow publishes to PyPI.
+The `steveya-alphaforge` wheel and source distribution are released through
+[GitHub Releases](https://github.com/steveya/alphaforge/releases). GitHub Actions
+builds the artifacts, checks the installed wheel in a clean environment, and
+records the source commit and SHA-256 checksums. The same workflow runs the
+build check for pull requests.
+
+For a release rehearsal, dispatch `release.yml` at the approved candidate
+branch or use the artifact from a reviewed pull request. Download
+`steveya-alphaforge-dist` from the chosen Actions run. Verify `SOURCE_COMMIT`
+against the run's commit and check the files before upload.
+
+```bash
+gh run download RUN_ID --repo steveya/alphaforge --name steveya-alphaforge-dist --dir dist
+(cd dist && shasum -a 256 -c SHA256SUMS)
+```
+
+Stage and download a draft release when exercising the upload path. Use a
+distinct staging label and record the candidate commit and artifact digest.
+Only repository maintainers should use the draft for rehearsal.
+
+After the installed-wheel release gate approves the candidate, the repository
+maintainer creates the version tag on the approved commit, dispatches
+`release.yml` at that tag, and repeats the digest and provenance checks for
+the tagged artifacts. The version in the wheel and source archive must match
+the tag. Attach those artifacts to the draft release, review the release notes
+and assets, then publish the approved release.
+
+```bash
+gh workflow run release.yml --repo steveya/alphaforge --ref vX.Y.Z
+gh release create vX.Y.Z dist/* --repo steveya/alphaforge --verify-tag --draft --notes-file RELEASE_NOTES.md
+```
+
+During the distribution transition, nowcast-data, backtester, and positioning
+use the same full Alphaforge Git commit in their requirements. Positioning
+also pins the backtester revision with that dependency. Update the pins
+together when adopting a subsequent artifact, and resolve the combined graph
+in a fresh environment. Check both the direct and transitive requirements
+before replacing the verified installation instructions with the new wheel.
