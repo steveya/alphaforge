@@ -1,10 +1,10 @@
 # Alphaforge release roadmap
 
-Status: active. Last synced with Linear on 2026-12-07.
+Status: active. Last synced with Linear on 2026-12-08.
 
 The release sequence builds on the [merged loader and PIT hardening](https://github.com/steveya/alphaforge/pull/14). The first tagged release establishes the supported load and ingestion workflows. The first major release makes a published dataset reproducible from pinned inputs.
 
-The next 1.0 ticket specifies source availability and acquired-version identity. [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version).
+The next 1.0 ticket exposes bounded ALFRED revision histories through SourceAdapter. [ALP-53](https://linear.app/quant-macro/issue/ALP-53/alfred-revisions-expose-verified-vintage-histories-through).
 
 The distribution rename and downstream migration landed, with two consumers pinned to the verified pre-rename commit. [Alphaforge PR #24](https://github.com/steveya/alphaforge/pull/24).
 
@@ -27,11 +27,11 @@ Published `v0.1.0` with the verified wheel, source archive, checksums, and sourc
 
 ## 1.0 — Pinned research replay
 
-Release parent [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-reproduce-published-research-from-pinned-data-and). Use compatible observation, provider availability, acquisition, and recorded store-version semantics. The minimal identity and clock handoff from [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) informed the ALP-47 receipt format. ALP-50 continues with the full recorded-store and migration contract.
+Release parent [ALP-49](https://linear.app/quant-macro/issue/ALP-49/release-10-reproduce-published-research-from-pinned-data-and). Use compatible observation, provider availability, acquisition, and recorded store-version semantics. The minimal identity and clock handoff from [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) informed the ALP-47 receipt format. The reviewed specification defines cutoff selection, acquisition pins, and the recoverable legacy baseline. [PIT availability and version identity](../../docs/guides/pit-version-identity.md).
 
 | Order | Ticket | Work | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
-| 1 | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) | PIT data model: specify source availability and acquired-version identity | Backlog | — |
+| 1 | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) | PIT data model: specify source availability and acquired-version identity | Done | — |
 | 2 | [ALP-53](https://linear.app/quant-macro/issue/ALP-53/alfred-revisions-expose-verified-vintage-histories-through) | ALFRED revisions: expose verified vintage histories through SourceAdapter | Backlog | [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) |
 | 3 | [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation) | Dataset replay: build from pinned inputs and immutable transformation state | Backlog | [ALP-47](https://linear.app/quant-macro/issue/ALP-47/acquisition-manifests-record-payload-identity-and-coverage-for), [ALP-50](https://linear.app/quant-macro/issue/ALP-50/pit-data-model-specify-source-availability-and-acquired-version) |
 | 4 | [ALP-55](https://linear.app/quant-macro/issue/ALP-55/release-10-verify-downstream-pinned-replay-and-compatibility-migration) | Release 1.0: verify downstream pinned replay and compatibility migration | Backlog | [ALP-51](https://linear.app/quant-macro/issue/ALP-51/dataset-replay-build-from-pinned-inputs-and-immutable-transformation), [ALP-48](https://linear.app/quant-macro/issue/ALP-48/release-01-validate-supported-workflows-from-the-installed-wheel), [ALP-53](https://linear.app/quant-macro/issue/ALP-53/alfred-revisions-expose-verified-vintage-histories-through) |
