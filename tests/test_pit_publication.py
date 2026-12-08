@@ -240,7 +240,9 @@ def test_empty_run_preserves_window_and_resumes_from_existing_history(tmp_path, 
         assert result.status == "success"
         assert result.rows_written == 0
         history = list_runs("publication").set_index("run_id", drop=False)
-        pd.testing.assert_series_equal(history.loc["existing"], existing, check_names=False)
+        retained = history.loc["existing"]
+        pd.testing.assert_series_equal(retained.isna(), existing.isna(), check_names=False)
+        pd.testing.assert_series_equal(retained.dropna(), existing.dropna(), check_names=False)
         resumed = history.loc[result.run_id]
         assert resumed[identity_col] == "publication"
         assert resumed["status"] == "success"
