@@ -1,7 +1,7 @@
 # Alphaforge function signature review
 
-Status: active. Last synced with Linear on 2026-12-07. Signature baseline
-`be3716d`. The next actionable ticket is ALP-67.
+Status: completed. Last synced with Linear on 2026-12-07. Signature baseline
+`be3716d`.
 
 ## Baseline
 
@@ -63,31 +63,25 @@ owns both ends of an instant range. Anchored reference bounds stay on the
 existing `SnapshotSeriesSpec`. The resulting request has five named inputs
 and the batch reader takes a single request collection.
 
-## Implementation order
+## Delivery and review
 
-Pick the earliest unfinished ticket with satisfied prerequisites. The
-run-writer slice goes first because the three call sites share a failure
-invariant. Include the release-anchored GDP wrapper, which uses the graph
-writer directly. The acquisition slice spans more source paths and needs
-receipt parity across each retained format. Both slices are maintenance work
-with no dependency on PIT slice delivery or release publication.
+The run writers went first because the three call sites share a failure
+invariant, including the release-anchored GDP wrapper. The acquisition work
+then checked receipt parity across the normalized adapter, raw HTTP, and
+published Parquet paths.
 
 | Order | Ticket | Scope | State | Hard prerequisites |
 | --- | --- | --- | --- | --- |
 | 1 | [ALP-68](https://linear.app/quant-macro/issue/ALP-68/pit-execution-consolidate-pipeline-and-expression-graph-run-metadata) | Group PIT pipeline and graph run writer inputs | Done | None outstanding |
-| 2 | [ALP-67](https://linear.app/quant-macro/issue/ALP-67/pit-acquisition-group-receipt-inputs-and-reuse-dataset-contracts) | Group receipt evidence and reuse dataset contracts | In Progress | None outstanding |
+| 2 | [ALP-67](https://linear.app/quant-macro/issue/ALP-67/pit-acquisition-group-receipt-inputs-and-reuse-dataset-contracts) | Group receipt evidence and reuse dataset contracts | Done | None outstanding |
 
 ALP-68 reduced each private writer from 16 inputs to six. Both independent
 reviews passed after the retry tests began checking stored output watermarks
 and row counts for all three callers. [PR #42](https://github.com/steveya/alphaforge/pull/42).
 
-Review each change for correctness and refactoring and abstraction before
-merging. For run metadata, compare run history, rollback, retry, resume and
-existing database reads for both writers and preserve the GDP wrapper's
-publication failure and retry check. For receipts, characterize typed
-metadata, serialized fields, persisted payload bytes and hashes, source
-coverage, and old record readback on representative paths. Verify the intended
-callers benefit from the narrower interfaces and check existing compatibility
-entry points. Close each ticket after those checks and verified merge, then
-sync its row with Linear. Reassess the public wrappers and other wide
-signatures when caller evidence warrants another slice.
+ALP-67 gave the adapter path a five-input builder that accepts the existing
+dataset contract. The flat builder continues to serve the raw HTTP and
+published-file callers. The parity checks matched the original receipt JSON,
+payload bytes, and old cache readback. The separate abstraction review led to
+retention and availability checks in the Ezoic and First Rate fixtures, and
+both reviews passed before merge. [PR #44](https://github.com/steveya/alphaforge/pull/44).
