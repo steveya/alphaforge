@@ -10,10 +10,11 @@ Full documentation: <https://alphaforge.readthedocs.io/en/latest/>
 ## Installation
 
 With Python 3.10+ and Git, install the verified `steveya-alphaforge` distribution
-from this repository. Python code imports `alphaforge`.
+from this repository. The tested DuckDB floor for 0.1 is 1.4.4. Python code
+imports `alphaforge`.
 
 ```bash
-python -m pip install "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@114554e60372da9cedf63767a14661afff3e1aa2"
+python -m pip install "duckdb>=1.4.4" "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@114554e60372da9cedf63767a14661afff3e1aa2"
 ```
 
 For development:

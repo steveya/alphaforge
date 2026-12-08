@@ -4,6 +4,7 @@ This page mirrors release notes from [`CHANGELOG.md`](https://github.com/steveya
 
 ## Unreleased
 
+- Validated the 0.1 wheel with DuckDB 1.4.4 as the minimum. The release gate covers FRED selected snapshots, repeatable timestamped DTCC revision ingestion, First Rate restart recovery and exact FX close marks, Ezoic cache availability, and single-writer PIT rollback. Upgrade in a fresh environment and follow the [PIT migration notes](guides/pit-migrations.md) when rebuilding affected stores and artifacts.
 - Added exact local-clock First Rate FX close selection with UTC bar availability and source archive hashes.
 - Renamed the Python distribution to `steveya-alphaforge`. Applications continue to use `import alphaforge`. The installation guide covers the transition to first-party GitHub release artifacts.
 

@@ -23,13 +23,17 @@ jobs:
           python -m pip install --upgrade build twine
           python -m build
           python -m twine check dist/*.whl dist/*.tar.gz
-      - name: Verify installed wheel
+      - name: Verify installed wheel and 0.1 workflows
         working-directory: ${{ runner.temp }}
         run: |
-          python -m venv candidate
-          candidate/bin/python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
-          candidate/bin/python -m pip check
-          candidate/bin/python -I "$GITHUB_WORKSPACE/scripts/check_distribution.py"
+          floor=$(python -c 'import sys, tomllib; deps = tomllib.load(open(sys.argv[1], "rb"))["project"]["dependencies"]; print(next(dep.replace(">=", "==") for dep in deps if dep.startswith("duckdb>=")))' "$GITHUB_WORKSPACE/pyproject.toml")
+          for duckdb_requirement in "$floor" duckdb; do
+            candidate=$(mktemp -d)
+            python -m venv "$candidate"
+            "$candidate/bin/python" -m pip install "$GITHUB_WORKSPACE"/dist/*.whl pytest "$duckdb_requirement"
+            "$candidate/bin/python" -m pip check
+            "$candidate/bin/python" -I "$GITHUB_WORKSPACE/scripts/check_release_workflows.py"
+          done
       - name: Record artifact provenance
         run: |
           git rev-parse HEAD > dist/SOURCE_COMMIT

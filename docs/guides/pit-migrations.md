@@ -19,6 +19,8 @@ This guide tracks PIT contract versions and required migration actions for break
   Record the installed version with `alphaforge.__version__` and the PIT
   contract version with `get_pit_contract_version()`.
   See the [installation guide](../getting-started/installation.md).
+- Use DuckDB 1.4.4 or newer for the 0.1 workflows. Back up the old store and
+  retain source bytes and acquisition receipts before upgrading.
 
 ### Unreleased derived publication
 
@@ -42,14 +44,17 @@ This guide tracks PIT contract versions and required migration actions for break
   provider options.
 - Built-in DTCC adapters use new cache identities for cutoff-specific daily
   aggregates. Reacquire and rebuild any persisted history that used the old
-  daily publication timestamps. Current-only public exports now use retrieval
-  time where historical release evidence is unavailable.
+  daily publication timestamps. Use a fresh PIT store and explicitly ingest
+  complete revisions with provider-backed release instants. Current-only public
+  exports use retrieval time where historical release evidence is unavailable.
 - For durable PIT writes, pass timezone-aware release instants representable
   in microseconds. Finer timestamps raise a validation error before insertion.
   Review previously ingested data if its upstream clock supplied finer
   timestamps, since earlier storage could have rounded them down.
-- Regenerate First Rate futures artifacts to pick up corrected venue session
-  times, grids and roll schedules.
+- Rerun the First Rate futures loader from the original local contract files
+  into a new artifact directory to pick up corrected venue session times,
+  grids and roll schedules. Verify the regenerated outputs before switching
+  readers to that directory.
 
 ### Unreleased acquisition contracts — 2026-09-16
 

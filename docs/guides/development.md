@@ -47,12 +47,31 @@ builds the artifacts, checks the installed wheel in a clean environment, and
 records the source commit and SHA-256 checksums. The same workflow runs the
 build check for pull requests.
 
+The build runs the 0.1 workflow suite from the installed wheel with the DuckDB
+minimum declared in `pyproject.toml` and the newest version pip resolves for the
+runner. The suite covers FRED snapshot cache parity and rejection on ingestion,
+DTCC revision cutoffs and repeated ingestion, First Rate restart recovery
+and exact FX close marks, Ezoic cache clocks, and single-writer PIT publication
+and rollback. Tests use local fixtures and run outside the checkout.
+
+To run the suite locally, create an isolated environment and install the
+verified candidate wheel and pytest. Repeat in a new environment with
+`"duckdb==1.4.4"` added to the install command to test the supported floor.
+
+```bash
+gate_dir=$(mktemp -d)
+python -m venv "$gate_dir"
+"$gate_dir/bin/python" -m pip install /path/to/verified-wheel.whl pytest
+"$gate_dir/bin/python" -m pip check
+"$gate_dir/bin/python" -I scripts/check_release_workflows.py
+```
+
 For a release rehearsal, dispatch `release.yml` at the approved candidate
 branch or use the artifact from a reviewed pull request. Download
 `steveya-alphaforge-dist` from the chosen Actions run. Verify `SOURCE_COMMIT`
-against the reviewed head and check the files before upload. Pull request
-artifacts build from the PR branch head. The test matrix runs on the merge
-result.
+against the reviewed head and check the files before upload. The installed-wheel
+checks use the artifact built from the PR branch head. The editable-install
+test matrix runs on the merge result.
 
 ```bash
 artifact_dir=$(mktemp -d)
@@ -92,3 +111,8 @@ also pins the backtester revision with that dependency. Update the pins
 together when adopting a subsequent artifact, and resolve the combined graph
 in a fresh environment. Check both the direct and transitive requirements
 before replacing the verified installation instructions with the new wheel.
+To rehearse compatibility before updating consumer manifests, first resolve
+and record the declared Git pins in a fresh test environment. Reinstall only
+Alphaforge with `python -m pip install --force-reinstall --no-deps /path/to/verified-wheel.whl`.
+Run `python -m pip check` and the representative integrations. Record the
+tested wheel digest alongside the declared Git pins.
