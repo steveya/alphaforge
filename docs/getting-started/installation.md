@@ -2,7 +2,7 @@
 
 ## From GitHub Releases
 
-Install the 0.1.0 wheel with Python 3.10 or newer. Pip resolves DuckDB
+Install the published 0.1.0 wheel with Python 3.10 or newer. Pip resolves DuckDB
 1.4.4 or newer from the wheel's dependency metadata.
 
 ```bash
@@ -29,15 +29,24 @@ then verify both files and install the local wheel in a fresh environment.
 [Alphaforge 0.1.0 release](https://github.com/steveya/alphaforge/releases/tag/v0.1.0).
 
 ```bash
-shasum -a 256 -c SHA256SUMS
-python -m pip install ./steveya_alphaforge-0.1.0-py3-none-any.whl
-python -m pip check
+shasum -a 256 -c SHA256SUMS &&
+python -m pip install ./steveya_alphaforge-0.1.0-py3-none-any.whl &&
+python -m pip check &&
 python -c "import alphaforge, duckdb; print(alphaforge.__version__, duckdb.__version__)"
 ```
 
 Keep a backup of your local store before opening it with a newer DuckDB
 version. See the [PIT migration notes](../guides/pit-migrations.md) for
 rebuilding affected DTCC history and First Rate artifacts.
+
+## From the verified source commit
+
+For a pinned source install with Git, the transition commit still provides
+the verified development build that preceded 0.1.0.
+
+```bash
+python -m pip install "duckdb>=1.4.4" "steveya-alphaforge @ git+https://github.com/steveya/alphaforge.git@114554e60372da9cedf63767a14661afff3e1aa2"
+```
 
 ## From source (development)
 

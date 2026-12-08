@@ -6,7 +6,7 @@
 
 ### Supported workflows
 
-- **FRED selected snapshots.** Fresh and cached data agree at the same UTC date cutoff. A selected snapshot represents that cutoff. Durable ingestion accepts complete, release-backed revisions.
+- **FRED selected snapshots.** Cache hits preserve the selected snapshot for its UTC date cutoff. A refresh can acquire revised provider data. Durable ingestion accepts complete, release-backed revisions.
 - **DTCC revisions.** Repeated ingestion keeps the same revision history at exact release boundaries. Use provider-backed timestamps for intraday PIT results.
 - **First Rate local artifacts.** The loader restores the last complete publication after interruption. FX close marks record UTC availability and the source file digest.
 - **Ezoic cache clocks.** Cache hits preserve the original retrieval time. Exports without provider release evidence use recorded retrieval time for availability.

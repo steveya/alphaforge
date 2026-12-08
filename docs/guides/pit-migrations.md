@@ -22,7 +22,7 @@ This guide tracks PIT contract versions and required migration actions for break
 - Use DuckDB 1.4.4 or newer for the 0.1 workflows. Back up the old store and
   retain source bytes and acquisition receipts before upgrading.
 
-### Unreleased derived publication
+### 0.1.0 derived publication
 
 - Give each local store one active writer. Separate workers can use separate
   stores. Read connections can observe the last committed publication.
@@ -36,7 +36,7 @@ This guide tracks PIT contract versions and required migration actions for break
   committed rows and no watermark. Review and recompute affected windows if an
   older failed run may have partially published derived rows.
 
-### Unreleased parser and loader corrections
+### 0.1.0 parser and loader corrections
 
 - Refetch BEA PCE, SIDRA IPCA, EIA national gasoline and affected B3 monetary
   volume and CoT FX series. Rebuild downstream data that used the prior labels,
@@ -56,7 +56,7 @@ This guide tracks PIT contract versions and required migration actions for break
   grids and roll schedules. Verify the regenerated outputs before switching
   readers to that directory.
 
-### Unreleased acquisition contracts — 2026-09-16
+### 0.1.0 acquisition contracts — 2026-09-16
 
 - Acquired results now declare observations, a selected snapshot or release-backed
   revisions, together with availability basis and precision. `is_pit=True`
@@ -84,7 +84,7 @@ See the [data sources guide](data-sources.md#explicit-durable-pit-ingestion) for
 ingestion examples, cache namespace upgrades, policy migration and capability
 checks.
 
-### Unreleased correctness fixes — 2026-09-11
+### 0.1.0 correctness fixes — 2026-09-11
 
 - Derived values that later become unavailable now produce null invalidation
   revisions. Snapshots preserve those nulls, including same-vintage corrections

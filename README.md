@@ -9,7 +9,8 @@ Full documentation: <https://alphaforge.readthedocs.io/en/latest/>
 
 ## Installation
 
-Install Alphaforge 0.1.0 in a fresh environment with Python 3.10 or newer.
+Install the published Alphaforge 0.1.0 wheel in a fresh environment with
+Python 3.10 or newer.
 The distribution is `steveya-alphaforge`, the import is `alphaforge`, and
 the minimum DuckDB version is 1.4.4.
 
@@ -18,7 +19,7 @@ python -m pip install "steveya-alphaforge @ https://github.com/steveya/alphaforg
 ```
 
 See the [installation guide](docs/getting-started/installation.md) for
-artifact verification and upgrade instructions.
+artifact verification, the verified source pin, and upgrade instructions.
 
 For development:
 
