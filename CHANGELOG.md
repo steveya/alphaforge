@@ -4,6 +4,7 @@
 
 - Documented a verified, commit-pinned GitHub installation and removed links to the unrelated PyPI distribution.
 - Preserved original availability timestamps across public-web HTTP cache hits. Cached bytes and retrieval metadata now publish together, and unverifiable legacy entries are reacquired.
+- Made PIT transforms, pipelines, and expression graphs commit rows, overwrite deletions, and successful run metadata together. Failed runs roll back and cannot anchor incremental execution.
 
 - Corrected provider parsers, registry selectors, archive coverage, and timestamp normalization. Latest-only public exports now use retrieval time for availability when release evidence is unavailable.
 - Fixed late-report DTCC daily aggregation and cache isolation by cutoff, strict adapter projection and normalized row identities, and microsecond PIT persistence checks.

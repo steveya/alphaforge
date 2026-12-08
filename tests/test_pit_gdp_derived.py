@@ -1,4 +1,6 @@
+import duckdb
 import pandas as pd
+import pytest
 
 from alphaforge.pit import (
     GDPC1_QOQ_SAAR_RF_REL_SERIES_KEY,
@@ -139,6 +141,44 @@ def test_gdpc1_qoq_saar_rf_rel_preserves_q_release_rank(tmp_path):
         pd.Timestamp("2025-04-01", tz="UTC"),
     )
     assert list(got["asof_utc"]) == list(releases["asof_utc"])
+
+
+def test_gdpc1_release_graph_preserves_publication_when_metadata_fails(tmp_path, monkeypatch):
+    pit = _make_accessor(tmp_path)
+    pit.upsert_pit_observations(_gdp_df())
+    initial = apply_gdpc1_qoq_saar_rf_rel(pit)
+    published_rows = """
+        SELECT obs_date, asof_utc, value FROM pit_observations
+        WHERE series_key = ?
+        ORDER BY obs_date, asof_utc
+    """
+    params = [GDPC1_QOQ_SAAR_RF_REL_SERIES_KEY]
+    insert_run = pit._insert_expression_graph_run
+    with duckdb.connect(str(tmp_path / "alphaforge.duckdb")) as reader:
+        previous = reader.execute(published_rows, params).fetchall()
+        correction = _gdp_df().iloc[[5]].assign(value=115.0)
+        pit.upsert_pit_observations(correction)
+
+        def fail_publication(**kwargs):
+            insert_run(**kwargs)
+            if kwargs["status"] == "success":
+                assert pit.conn.execute(published_rows, params).fetchall() != previous
+                assert reader.execute(published_rows, params).fetchall() == previous
+                raise RuntimeError("injected metadata failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pit, "_insert_expression_graph_run", fail_publication)
+            with pytest.raises(RuntimeError, match="injected metadata failure"):
+                apply_gdpc1_qoq_saar_rf_rel(pit, overwrite=True, incremental=True)
+        assert reader.execute(published_rows, params).fetchall() == previous
+        runs = pit.list_expression_graph_runs(initial.graph_id)
+        assert list(runs["status"]) == ["failed", "success"]
+        assert runs.iloc[0]["rows_written"] == 0
+        assert pd.isna(runs.iloc[0]["max_output_asof"])
+
+        retry = apply_gdpc1_qoq_saar_rf_rel(pit, overwrite=True, incremental=True)
+        assert retry.rows_written > 0
+        assert reader.execute(published_rows, params).fetchall() != previous
 
 
 def test_gdp_expression_graph_incremental_rerun_is_deterministic(tmp_path):

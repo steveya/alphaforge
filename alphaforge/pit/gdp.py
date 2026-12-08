@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 
-from .accessor import _PIT_TABLE, PITAccessor, to_utc_aware, to_utc_naive
+from .accessor import _PIT_TABLE, PITAccessor, _pit_write_transaction, to_utc_aware, to_utc_naive
 from .models import PITExpressionGraphResult, PITExpressionGraphSpec, PITExpressionNode
 
 GDPC1_QOQ_SAAR_RF_RT_SERIES_KEY = "GDPC1_QOQ_SAAR_RF_RT"
@@ -226,17 +226,42 @@ def apply_gdpc1_qoq_saar_rf_rel(
         output_series_key=output_series_key,
         graph_id=graph_id,
     )
-    resolved_graph_id = pit._upsert_expression_graph_metadata(spec)
-    effective_start_asof = pit._resolve_expression_graph_effective_start_asof(
-        graph_id=resolved_graph_id,
-        incremental=incremental,
-        start_asof=start_asof,
-        since_asof=since_asof,
-        since_run_id=since_run_id,
-    )
+    resolved_graph_id = spec.resolved_graph_id()
+    effective_start_asof: pd.Timestamp | None = None
     rows_written = 0
     max_output_asof: pd.Timestamp | None = None
-    try:
+
+    def record_run(status: Literal["success", "failed"]) -> pd.Timestamp:
+        finished_utc = pd.Timestamp.now(tz="UTC")
+        pit._insert_expression_graph_run(
+            run_id=run_id,
+            graph_id=resolved_graph_id,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            start_asof=start_asof,
+            end_asof=end_asof,
+            incremental=incremental,
+            requested_since_asof=since_asof,
+            effective_start_asof=effective_start_asof,
+            requested_since_run_id=since_run_id,
+            max_output_asof=max_output_asof,
+            rows_written=rows_written,
+            node_count=1,
+            status=status,
+            started_utc=started_utc,
+            finished_utc=finished_utc,
+        )
+        return finished_utc
+
+    with _pit_write_transaction(pit.conn, record_failure=lambda: record_run("failed")):
+        pit._upsert_expression_graph_metadata(spec, resolved_graph_id)
+        effective_start_asof = pit._resolve_expression_graph_effective_start_asof(
+            graph_id=resolved_graph_id,
+            incremental=incremental,
+            start_asof=start_asof,
+            since_asof=since_asof,
+            since_run_id=since_run_id,
+        )
         result_df = _build_release_anchored_growth_rows(
             pit,
             level_series_key=level_series_key,
@@ -247,58 +272,19 @@ def apply_gdpc1_qoq_saar_rf_rel(
             start_asof=effective_start_asof,
             end_asof=end_asof,
         )
-        if overwrite:
-            pit._delete_transformed_rows(
-                output_series_key=output_series_key,
-                start_obs=start_obs,
-                end_obs=end_obs,
-                start_asof=effective_start_asof,
-                end_asof=end_asof,
-            )
-        if not result_df.empty:
-            pit.upsert_pit_observations(result_df, strict=False)
-            rows_written = int(len(result_df))
+        pit._write_derived_rows(
+            result_df,
+            output_series_key=output_series_key,
+            start_obs=start_obs,
+            end_obs=end_obs,
+            start_asof=effective_start_asof,
+            end_asof=end_asof,
+            overwrite=overwrite,
+        )
+        rows_written = len(result_df)
+        if rows_written:
             max_output_asof = pd.Timestamp(result_df["asof_utc"].max())
-        finished_utc = pd.Timestamp.now(tz="UTC")
-        pit._insert_expression_graph_run(
-            run_id=run_id,
-            graph_id=resolved_graph_id,
-            start_obs=start_obs,
-            end_obs=end_obs,
-            start_asof=start_asof,
-            end_asof=end_asof,
-            incremental=incremental,
-            requested_since_asof=since_asof,
-            effective_start_asof=effective_start_asof,
-            requested_since_run_id=since_run_id,
-            max_output_asof=max_output_asof,
-            rows_written=rows_written,
-            node_count=1,
-            status="success",
-            started_utc=started_utc,
-            finished_utc=finished_utc,
-        )
-    except Exception:
-        finished_utc = pd.Timestamp.now(tz="UTC")
-        pit._insert_expression_graph_run(
-            run_id=run_id,
-            graph_id=resolved_graph_id,
-            start_obs=start_obs,
-            end_obs=end_obs,
-            start_asof=start_asof,
-            end_asof=end_asof,
-            incremental=incremental,
-            requested_since_asof=since_asof,
-            effective_start_asof=effective_start_asof,
-            requested_since_run_id=since_run_id,
-            max_output_asof=max_output_asof,
-            rows_written=rows_written,
-            node_count=1,
-            status="failed",
-            started_utc=started_utc,
-            finished_utc=finished_utc,
-        )
-        raise
+        finished_utc = record_run("success")
 
     return PITExpressionGraphResult(
         graph_id=resolved_graph_id,
