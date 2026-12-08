@@ -82,15 +82,14 @@ def duckdb_timestamp(value: pd.Timestamp, *, round_up: bool = False) -> datetime
 @contextmanager
 def committed_pit_reader(connection: duckdb.DuckDBPyConnection) -> Iterator[duckdb.DuckDBPyConnection]:
     """Read committed PIT rows with the caller's relation lookup rules."""
-    context = connection.sql("SELECT current_setting('search_path')").fetchone()
-    assert context is not None
+    [(search_path,)] = connection.sql("SELECT current_setting('search_path')").fetchall()
     bindings = connection.sql(_PIT_BINDINGS).fetchall()
     if any(temporary for _, _, _, temporary in bindings):
         raise PITContractError("Committed PIT reads require a persisted table, without a temporary shadow.")
     with connection.cursor() as reader:
-        if context[0]:
+        if search_path:
             try:
-                reader.execute("SET search_path = ?", [context[0]])
+                reader.execute("SET search_path = ?", [search_path])
             except duckdb.CatalogException as exc:
                 raise PITContractError("The PIT schema must exist in the committed store.") from exc
         reader.begin()
