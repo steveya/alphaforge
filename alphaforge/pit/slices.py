@@ -21,6 +21,9 @@ from ._selection import (
 from .exceptions import PITContractError
 from .models import SnapshotSeriesSpec
 
+_NANOSECONDS_PER_UNIT = {"s": 1_000_000_000, "ms": 1_000_000, "us": 1_000, "ns": 1}
+_MAX_TIMESTAMP_TICKS = 2**63 - 1
+
 
 def snapshot_requests(
     series: SnapshotSeriesSpec,
@@ -54,17 +57,15 @@ def maturity_requests(
     """Add elapsed offsets in UTC to the supplied anchor for each observation."""
     _require_unbounded_series(series)
     _validate_cutoff_boundary(boundary)
-    if any(not isinstance(offset, pd.Timedelta) for offset in offsets):
+    ordered_offsets = tuple(offsets)
+    if any(not isinstance(offset, pd.Timedelta) for offset in ordered_offsets):
         raise PITContractError("A maturity offset must be a valid pandas Timedelta duration.")
     requests: list[PITSelectionRequest] = []
     for observation, anchor in anchors:
         target, bounds = _exact_observation(series, observation)
         anchor_utc = _utc_coordinate(anchor, "Maturity anchor")
-        for offset in offsets:
-            try:
-                at = anchor_utc + offset
-            except (OverflowError, ValueError) as exc:
-                raise PITContractError("Maturity cutoff is outside the supported timestamp range.") from exc
+        for offset in ordered_offsets:
+            at = _add_elapsed(anchor_utc, offset)
             requests.append(PITSelectionRequest(
                 request_id=f"maturity:{len(requests)}",
                 series=target,
@@ -74,18 +75,33 @@ def maturity_requests(
     return tuple(requests)
 
 
+def _add_elapsed(anchor: pd.Timestamp, offset: pd.Timedelta) -> pd.Timestamp:
+    # Compute the exact sum before choosing a pandas storage unit. Either
+    # operand can have finer precision than their result needs.
+    ticks = int(anchor.asm8.astype("int64")) * _NANOSECONDS_PER_UNIT[anchor.unit]
+    ticks += int(offset.asm8.astype("int64")) * _NANOSECONDS_PER_UNIT[offset.unit]
+    if abs(ticks) <= _MAX_TIMESTAMP_TICKS:
+        return pd.Timestamp(ticks, unit="ns", tz="UTC")
+    microseconds, remainder = divmod(ticks, 1000)
+    if remainder or abs(microseconds) > _MAX_TIMESTAMP_TICKS:
+        raise PITContractError("Maturity cutoff is outside the supported timestamp range or precision.")
+    return pd.Timestamp(microseconds, unit="us", tz="UTC")
+
+
 def _scheduled_requests(
     kind: str,
     series: SnapshotSeriesSpec,
     cutoffs: Sequence[PITCutoff],
     bounds: PITObservationBounds | None,
 ) -> tuple[PITSelectionRequest, ...]:
-    if any(not isinstance(cutoff, PITCutoff) for cutoff in cutoffs):
-        raise PITContractError("Slice schedules require PITCutoff values.")
-    return tuple(
-        PITSelectionRequest(request_id=f"{kind}:{index}", series=series, cutoff=cutoff, observation_bounds=bounds)
-        for index, cutoff in enumerate(cutoffs)
-    )
+    requests = []
+    for index, cutoff in enumerate(cutoffs):
+        if not isinstance(cutoff, PITCutoff):
+            raise PITContractError("Slice schedules require PITCutoff values.")
+        requests.append(PITSelectionRequest(
+            request_id=f"{kind}:{index}", series=series, cutoff=cutoff, observation_bounds=bounds,
+        ))
+    return tuple(requests)
 
 
 def _require_unbounded_series(series: SnapshotSeriesSpec) -> None:

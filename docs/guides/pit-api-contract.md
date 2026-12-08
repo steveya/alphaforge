@@ -460,6 +460,8 @@ own evidence.
   `Timedelta` offsets. The function adds offsets in UTC and returns requests in
   observation order, then offset order. Resolve session calendars and retain
   anchor evidence in the consumer before constructing requests.
+  A cutoff must fit a pandas timestamp at exact nanosecond or microsecond
+  precision within UTC years 1 through 9999.
 
 The history and maturity constructors require a series with neither
 reference endpoint set. Use a `RefPeriod` to apply the series' reference

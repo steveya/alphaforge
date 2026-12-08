@@ -78,6 +78,13 @@ def test_jagged_snapshot_history_and_maturity_agree_on_pinned_cells(tmp_path):
     assert diagonal_rows["revision_id"].tolist() == ["mar-apr", "apr-may", "may-jun"]
     assert diagonal_rows["value"].isna().tolist() == [False, False, True]
 
+    feature, label = horizontal[0], diagonal[1]
+    fit_cutoff = PITCutoff(_utc("2025-05-05"))
+    assert feature.cutoff.at < fit_cutoff.at < label.cutoff.at
+    fit_view = observation_history_requests(series, months[0], [fit_cutoff])
+    assert store.select_slices(pin, fit_view).rows["revision_id"].tolist() == ["mar-may"]
+    assert store.select_slices(pin, [feature, label]).rows["revision_id"].tolist() == ["mar-apr", "apr-may"]
+
     first = observation_history_requests(replace(series, release_policy="first"), months[0], cutoffs[:1])
     assert store.select_slices(pin, first).rows["revision_id"].tolist() == ["mar-first"]
     before = maturity_requests(
@@ -153,3 +160,16 @@ def test_constructors_validate_bounds_and_maturity_even_without_results():
         maturity_requests(series, [(period, bounds.end)], [pd.NaT])
     with pytest.raises(PITContractError, match="boundary"):
         maturity_requests(series, [], [], boundary="invalid")
+
+
+def test_elapsed_offsets_keep_exact_cutoffs_outside_nanosecond_range():
+    series = SnapshotSeriesSpec("series")
+    far = _utc("2500-01-01")
+    edge = _utc("2262-04-11 23:47:16.854775001")
+    requests = maturity_requests(series, [(edge, edge)], [pd.Timedelta(nanoseconds=999)])
+    expected = pd.Timestamp("2262-04-11 23:47:16.854776", tz="UTC")
+    assert requests[0].cutoff.at == expected
+    requests = maturity_requests(series, [(far, far)], [pd.Timedelta(0), pd.Timedelta(microseconds=1)])
+    assert [request.cutoff.at for request in requests] == [far, _utc("2500-01-01 00:00:00.000001")]
+    with pytest.raises(PITContractError, match="precision"):
+        maturity_requests(series, [(far, far)], [pd.Timedelta(nanoseconds=1)])
