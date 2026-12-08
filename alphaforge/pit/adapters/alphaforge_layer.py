@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 
 from alphaforge.data.context import DataContext
-from alphaforge.pit.accessor import PITAccessor, _register_dataframe
+from alphaforge.pit.accessor import PITAccessor, _registered_dataframe
 from alphaforge.pit.transforms import EngineMismatchPolicy, PITTransformResult, PITTransformSpec
 from alphaforge.pit.utils.timestamps import coerce_utc_timestamp, normalize_utc_day
 from alphaforge.time.ref_period import ObsDateAnchor, RefFreq
@@ -213,8 +213,7 @@ class AlphaForgePITLayer:
             return _empty
 
         conn = self._ctx.pit.conn
-        _register_dataframe(conn, "pit_asof_requests", req)
-        try:
+        with _registered_dataframe(conn, "pit_asof_requests", req):
             df = conn.execute(
                 """
                 SELECT
@@ -231,8 +230,6 @@ class AlphaForgePITLayer:
                 ORDER BY r.request_id, p.asof_utc
                 """
             ).fetchdf()
-        finally:
-            conn.unregister("pit_asof_requests")
 
         if df.empty:
             return _empty

@@ -175,7 +175,8 @@ Incremental results match a full-history calculation at the same cutoff.
 ## Derived publication
 
 One persisted `apply_transform`, `apply_pipeline`, or `apply_expression_graph`
-call owns one DuckDB transaction. The transaction publishes derived rows,
+call owns one DuckDB transaction. The release-anchored GDP graph uses the same
+boundary. The transaction publishes derived rows,
 overwrite deletions, specification metadata, and successful run records
 together. Pipeline steps and graph nodes see earlier writes from the same run.
 Other connections see the last committed publication until the transaction
@@ -187,6 +188,11 @@ attempt reports zero committed rows and has no output watermark. Pipeline step
 and graph node counts in failed records describe completed or attempted work.
 Automatic incremental execution uses successful history, and `since_run_id`
 must reference a successful run of the same pipeline or graph.
+
+Use one writer for the local store. A competing-writer commit conflict can
+leave an initially empty run table unable to retain records on older DuckDB
+versions. Concurrent writers to the same store are outside this publication
+contract.
 
 Use a connection with no caller-managed transaction for these calls and for
 pipeline or graph previews. The accessor rejects an open transaction before

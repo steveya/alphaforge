@@ -14,6 +14,8 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ### Unreleased derived publication
 
+- Give each local store one active writer. Separate workers can use separate
+  stores. Read connections can observe the last committed publication.
 - Commit or roll back caller-managed DuckDB transactions before invoking
   persisted transforms, pipelines, expression graphs, or pipeline and graph
   previews. The accessor owns the transaction for each of those calls. A

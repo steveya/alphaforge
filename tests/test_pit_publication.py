@@ -186,3 +186,65 @@ def test_publication_rejects_caller_transaction_without_aborting_it(tmp_path, wo
         assert _derived(conn) == []
         conn.commit()
         assert getattr(pit, f"apply_{kind}")(spec).rows_written > 0
+
+
+def test_publication_records_rejected_commit_after_automatic_rollback(tmp_path):
+    path = str(tmp_path / "writer.duckdb")
+    with duckdb.connect(path) as writer, duckdb.connect(path) as reader:
+        pit = PITAccessor(writer)
+        pit.upsert_pit_observations(_observations())
+        spec = PITTransformSpec("raw", "first", op="diff", params={"periods": 1})
+
+        class RejectCommit:
+            def execute(self, statement, *args, **kwargs):
+                if statement == "COMMIT":
+                    assert _derived(writer)
+                    assert _derived(reader) == []
+                    # A rejected DuckDB commit can have already rolled back.
+                    writer.execute("ROLLBACK")
+                    raise duckdb.TransactionException("injected commit rejection")
+                return writer.execute(statement, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(writer, name)
+
+        pit.conn = RejectCommit()
+        with pytest.raises(duckdb.TransactionException, match="injected commit rejection"):
+            pit.apply_transform(spec)
+        assert _derived(reader) == []
+        assert pit.list_transforms().empty
+        assert reader.execute(
+            "SELECT status, rows_written FROM pit_transform_runs"
+        ).fetchall() == [("failed", 0)]
+
+
+def test_publication_preserves_native_insert_error(tmp_path):
+    with duckdb.connect(str(tmp_path / "writer.duckdb")) as writer:
+        writer.execute(
+            """
+            CREATE TABLE pit_observations (
+                series_key TEXT NOT NULL CHECK (series_key <> 'first'),
+                obs_date TIMESTAMP NOT NULL,
+                asof_utc TIMESTAMP NOT NULL,
+                value DOUBLE,
+                release_time_utc TIMESTAMP,
+                revision_id TEXT,
+                source TEXT,
+                meta_json TEXT,
+                ingested_utc TIMESTAMP NOT NULL DEFAULT now(),
+                UNIQUE(series_key, obs_date, asof_utc)
+            )
+            """
+        )
+        pit = PITAccessor(writer)
+        pit.upsert_pit_observations(_observations())
+        spec = PITTransformSpec("raw", "first", op="diff", params={"periods": 1})
+
+        with pytest.raises(duckdb.ConstraintException, match="CHECK constraint failed"):
+            pit.apply_transform(spec)
+        assert _derived(writer) == []
+        assert writer.execute(
+            "SELECT status, rows_written FROM pit_transform_runs"
+        ).fetchall() == [("failed", 0)]
+        with pytest.raises(duckdb.CatalogException, match="pit_incoming"):
+            writer.execute("SELECT * FROM pit_incoming").fetchall()
