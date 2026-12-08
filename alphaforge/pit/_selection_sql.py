@@ -82,8 +82,12 @@ def duckdb_timestamp(value: pd.Timestamp, *, round_up: bool = False) -> datetime
 @contextmanager
 def committed_pit_reader(connection: duckdb.DuckDBPyConnection) -> Iterator[duckdb.DuckDBPyConnection]:
     """Read committed PIT rows with the caller's relation lookup rules."""
-    [(search_path,)] = connection.sql("SELECT current_setting('search_path')").fetchall()
-    bindings = connection.sql(_PIT_BINDINGS).fetchall()
+    # DuckDB 2 rejects metadata queries while an execute() result is pending.
+    try:
+        [(search_path,)] = connection.sql("SELECT current_setting('search_path')").fetchall()
+        bindings = connection.sql(_PIT_BINDINGS).fetchall()
+    except getattr(duckdb, "ResourceInUseException", ()) as exc:
+        raise PITContractError("Finish reading pending DuckDB results before starting a committed PIT read.") from exc
     if any(temporary for _, _, _, temporary in bindings):
         raise PITContractError("Committed PIT reads require a persisted table, without a temporary shadow.")
     with connection.cursor() as reader:

@@ -21,6 +21,8 @@ observation bounds, and compare source identities as well as selected values.
 The replay store checks every request against the pin's recorded scope.
 Pin capture now uses the caller's catalog and schema search path. Check and
 recapture pins made with a nondefault search path by older releases.
+On DuckDB 2, finish reading pending results on the caller's connection before
+starting a batch selection or pin capture.
 
 ### Staleness and source identity
 

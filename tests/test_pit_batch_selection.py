@@ -149,6 +149,7 @@ def test_batch_validates_ids_bounds_and_empty_schema():
 def test_batch_and_pin_follow_the_callers_schema_and_reject_temp_shadow(tmp_path):
     store = DatasetReplayStore(tmp_path)
     request = _request()
+    bounds = PITReplayBounds(("score",), _at(1), _at(5), _at(10))
     frame = _events().iloc[[0]]
     with duckdb.connect() as conn:
         pit = PITAccessor(conn)
@@ -160,9 +161,16 @@ def test_batch_and_pin_follow_the_callers_schema_and_reject_temp_shadow(tmp_path
         assert alternative.get_snapshot("score", request.cutoff.at).tolist() == [23.0]
         conn.execute("SELECT unnest([1, 2])")
         assert conn.fetchone() == (1,)
+        if hasattr(duckdb, "ResourceInUseException"):
+            with pytest.raises(PITContractError, match="Finish reading pending DuckDB results"):
+                alternative.select_slices([request])
+            with pytest.raises(PITContractError, match="Finish reading pending DuckDB results"):
+                store.capture_pit(alternative, bounds)
+        else:
+            assert alternative.select_slices([request]).rows["value"].tolist() == [23.0]
+        assert conn.fetchall() == [(2,)]
         assert alternative.select_slices([request]).rows["value"].tolist() == [23.0]
-        assert conn.fetchone() == (2,)
-        pin = store.capture_pit(alternative, PITReplayBounds(("score",), _at(1), _at(5), _at(10)))
+        pin = store.capture_pit(alternative, bounds)
         assert store.select_slices(pin, [request]).rows["value"].tolist() == [23.0]
 
         conn.execute("CREATE TEMP TABLE PIT_OBSERVATIONS AS SELECT * FROM main.pit_observations")

@@ -399,8 +399,11 @@ See [revision analytics and staleness helpers](pit.md#revision-analytics-and-sta
 ## Bounded slice batches
 
 `PITAccessor.select_slices(requests)` reads one committed view in the caller's
-catalog and schema. A temporary table shadowing the PIT table is rejected. Use
-`DatasetReplayStore.select_slices(pin, requests)` to read the verified frozen
+catalog and schema. A temporary table shadowing the PIT table is rejected.
+With DuckDB 2, finish reading outstanding results on the connection before
+batch selection or pin capture. Both methods raise `PITContractError` if
+DuckDB prevents reading the caller's settings, leaving pending rows available.
+Use `DatasetReplayStore.select_slices(pin, requests)` to read the verified frozen
 scope of a retained pin. The batch can repeat or reorder cutoffs. Each request
 ID must be unique. A request supplies an inclusive `PITObservationBounds`
 interval, or a `SnapshotSeriesSpec` with both reference bounds and its
