@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added offline dataset replay from a pinned bounded PIT version, recipe and fitted state. [Pinned PIT dataset replay](docs/guides/pit-dataset-replay.md).
 - Added bounded, date-precision ALFRED revision histories through `macro.alfred.revisions`. FRED selected snapshots remain available through `macro.fred`. [Data sources guide](docs/guides/data-sources.md#bounded-alfred-revisions).
 
 ## 0.1.0

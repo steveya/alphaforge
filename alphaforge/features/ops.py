@@ -1,4 +1,6 @@
+import hashlib
 import pickle
+from dataclasses import replace
 from typing import List, Optional
 
 import pandas as pd
@@ -51,15 +53,17 @@ def materialize(
 
     # stateful fit (optional)
     state = None
+    state_meta = {}
     try:
         st = template.fit(ctx, realization.params, effective_fit_slice)
     except Exception:
         st = None
 
     if st is not None:
-        art = store.put_state(
-            st, pickle.dumps(st, protocol=pickle.HIGHEST_PROTOCOL)
-        )
+        payload = pickle.dumps(st, protocol=pickle.HIGHEST_PROTOCOL)
+        digest = hashlib.sha256(rid.encode() + b"\0" + payload).hexdigest()
+        art = store.put_state(replace(st, state_id=f"fit-v1-{digest}"), payload)
+        state_meta = {"fit_state_id": art.artifact_id}
         if lineage is not None:
             lineage.add(
                 art.artifact_id, {"kind": "artifact", "type": art.kind, "uri": art.uri}
@@ -77,6 +81,7 @@ def materialize(
         "slice": realization.slice.__dict__,
         "fit_slice": effective_fit_slice.__dict__,
         "upstream_snapshot": realization.upstream_snapshot,
+        **state_meta,
     }
     frame.validate()
 
