@@ -76,7 +76,7 @@ class ReturnPanel:
 
     def as_of(self, cutoff: object) -> pd.DataFrame:
         """Select the latest eligible vintage, retaining reported missing values."""
-        if is_number(cutoff):
+        if not isinstance(cutoff, (str, date, np.datetime64)):
             raise ValueError("A scalar, known cutoff must use an explicit date or timestamp")
         end = pd.to_datetime(cutoff, utc=True, errors="raise")
         if not isinstance(end, pd.Timestamp) or pd.isna(end):
