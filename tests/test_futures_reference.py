@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
@@ -119,6 +119,13 @@ def test_late_revisions_and_alias_replacements_respect_both_clocks(tmp_path):
     catalog = FuturesReference.read(_write(tmp_path, data))
     earlier = catalog.resolve_alias("paper_fixture", "ESM26", as_of=CUTOFF)
     assert earlier == FuturesReference.read(FIXTURE).get(earlier.contract_id, as_of=CUTOFF)
+    assert catalog.contract_valid_until(earlier.contract_id, as_of=CUTOFF) is None
+    assert catalog.contract_valid_until(
+        earlier.contract_id, as_of="2026-02-06T12:00:00Z"
+    ) == datetime.fromisoformat("2026-02-09T00:00:00+00:00")
+    assert catalog.contract_valid_until(
+        earlier.contract_id, as_of="2026-02-09T00:00:00Z"
+    ) == datetime.fromisoformat("2026-03-01T00:00:00+00:00")
     assert catalog.resolve_alias("paper_fixture", "ESM26", as_of="2026-02-08T12:00:00Z") == earlier
     assert catalog.resolve_alias("paper_fixture", "new", as_of="2026-02-09T00:00:00Z") != earlier
     with pytest.raises(LookupError, match="alias"):

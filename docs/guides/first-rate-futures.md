@@ -184,6 +184,9 @@ Each contract row supplies:
   the reader uses the latest effective version known
   by that time. A newer effective row supersedes the older row, and the
   lookup fails once the newer row ends unless another version applies.
+  `contract_valid_until` returns the first known boundary at which the
+  selected terms stop applying. It accounts for both their explicit end
+  and a superseding revision already announced by the decision cutoff.
 - `calendar`, `exchange_timezone` (IANA name), `currency`, `quote_unit`,
   `price_format`, `multiplier`, and `tick_size`. Supply multiplier and
   tick size as decimal strings or integers. `treasury_32nds` supports the

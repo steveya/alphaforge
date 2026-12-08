@@ -433,6 +433,21 @@ class FuturesReference:
             raise LookupError(f"No known contract specification for {contract_id} at {cutoff}")
         return spec
 
+    def contract_valid_until(
+        self, contract_id: FuturesContractId, *, as_of: str | datetime
+    ) -> datetime | None:
+        """Return the earliest known end of the current terms, exclusive."""
+        cutoff = _utc(as_of, "as_of")
+        spec = self.get(contract_id, as_of=cutoff)
+        end_dates = [
+            row.effective_from
+            for row in self._contracts.get(contract_id, ())
+            if row.available_at <= cutoff < row.effective_from
+        ]
+        if spec.effective_until is not None:
+            end_dates.append(spec.effective_until)
+        return min(end_dates, default=None)
+
     def resolve_alias(
         self, namespace: str, symbol: str, *, as_of: str | datetime
     ) -> FuturesContractSpec:
