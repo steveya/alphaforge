@@ -5,8 +5,6 @@ from typing import Iterator, Mapping, Sequence
 
 import pandas as pd
 
-from alphaforge.time.ref_period import RefPeriod
-
 from .accessor import PITAccessor, to_utc_aware, to_utc_naive
 from .exceptions import PITContractError
 from .models import PITFoldSpec, PITTapeSpec, coerce_pit_tape_spec
@@ -349,15 +347,6 @@ def _normalize_asof_grid(
     return idx.sort_values().unique()
 
 
-def _resolve_snapshot_window(
-    start_ref: object | None,
-    end_ref: object | None,
-) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
-    start_obs = RefPeriod.parse(start_ref).end_obs_date() if start_ref is not None else None
-    end_obs = RefPeriod.parse(end_ref).end_obs_date() if end_ref is not None else None
-    return start_obs, end_obs
-
-
 def iter_walk_forward_folds(
     asof_grid: Sequence[pd.Timestamp] | pd.DatetimeIndex,
     *,
@@ -471,6 +460,10 @@ def build_snapshot_tape(
         else tape_spec.terminal_asof
     )
 
+    series_windows = [
+        (series_spec, pit._snapshot_bounds_from_spec(series_spec))
+        for series_spec in tape_spec.series_specs
+    ]
     rows: list[pd.DataFrame] = []
     for step_asof in tape_spec.step_asofs:
         materialized_asof = (
@@ -478,11 +471,7 @@ def build_snapshot_tape(
             if tape_spec.mode == "filtered"
             else pd.Timestamp(terminal_asof)
         )
-        for series_spec in tape_spec.series_specs:
-            start_obs, end_obs = _resolve_snapshot_window(
-                series_spec.start_ref,
-                series_spec.end_ref,
-            )
+        for series_spec, (start_obs, end_obs) in series_windows:
             snapshot_rows = pit._snapshot_rows_with_release_policy(
                 series_spec.series_key,
                 materialized_asof,

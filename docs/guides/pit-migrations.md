@@ -12,6 +12,14 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Snapshot tape reference bounds
+
+`build_snapshot_tape` now honors the `freq` and `obs_date_anchor` supplied in
+`SnapshotSeriesSpec`. Regenerate tapes that used explicit start-anchored
+reference bounds and verify the newly selected observations. The tape reports
+the stored observation date. The panel reports it as `source_obs_date` when
+it aligns the displayed date to month or quarter end.
+
 ### Pipeline and expression graph run history
 
 Existing run records remain readable with `list_pipeline_runs` and

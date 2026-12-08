@@ -354,6 +354,7 @@ Each node applies deterministic as-of alignment using union vintages of direct i
 - `list_union_vintages(series_keys, start, end, mode=\"event|calendar\")`
 - `build_snapshot_panel(series_specs, asof, align=\"month_end|quarter_end\", join=...)`
 - `build_snapshot_panel_long(series_specs, asof, align=\"month_end|quarter_end\")`
+- `build_snapshot_tape(pit, spec)`
 
 Snapshot panel semantics:
 
@@ -376,6 +377,19 @@ Snapshot panel semantics:
   bounds
 - panel alignment is deterministic and explicit; aligned panel dates do not
   discard the underlying source observation or source vintage metadata
+
+The panel and tape resolve reference bounds with the same `freq` and
+`obs_date_anchor`. The tape keeps the stored date in `obs_date`.
+The aligned panel keeps it in `source_obs_date`.
+
+At a given cutoff, `first` and `latest` choose the earliest and latest
+eligible recorded release for each observation. `rank` selects an exact,
+one-based position in those releases. An unavailable rank yields no row for
+that observation. Explicit missing values occupy a release position and retain
+the selected row and its clock. `horizon` selects the latest eligible release
+at or before the stored observation timestamp plus the requested duration.
+`FrozenResolver` keeps its capped fallback. `TargetPolicy` ranks non-null
+target values and reports their original release row ranks separately.
 
 ## PIT contract versioning
 
