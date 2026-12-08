@@ -1,4 +1,4 @@
-"""Configurable First Rate Data ingestion and access helpers."""
+"""Futures ingestion, reference data and access helpers."""
 
 from .adapter import FirstRateFuturesAdapter
 from .config import FirstRateFuturesConfig
@@ -11,6 +11,7 @@ from .raw_bars import (
     FirstRateCloseMarks,
     build_first_rate_bars_context,
 )
+from .reference import FuturesContractId, FuturesContractSpec, FuturesReference, FuturesSession
 
 __all__ = [
     "FirstRateBarsAdapter",
@@ -21,6 +22,10 @@ __all__ = [
     "FirstRateFuturesConfig",
     "FirstRateFuturesLoader",
     "FirstRateFuturesRootMetadata",
+    "FuturesContractId",
+    "FuturesContractSpec",
+    "FuturesReference",
+    "FuturesSession",
     "build_first_rate_bars_context",
     "build_first_rate_futures_context",
     "load_first_rate_futures_metadata",
