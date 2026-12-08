@@ -159,6 +159,10 @@ must no longer rely on:
 - `DataContext.fetch_panel(...)`
 - `ctx.sources[...]` as a user-facing loading pattern
 
+Include `volatility-forecast` production market-data and target paths in the
+consumer audit. The [1.0 release gate](active__release-roadmap.md#10--pinned-research-replay)
+requires migration evidence before this compatibility path is removed.
+
 **Cleanup to perform:**
 
 - remove or retire the legacy `sources` mapping from the supported public path
