@@ -52,6 +52,7 @@ nav:
       - Temporal Semantics: guides/temporal-semantics.md
       - PIT Availability and Version Identity: guides/pit-version-identity.md
       - Pinned PIT Dataset Replay: guides/pit-dataset-replay.md
+      - Pinned Replay Release Gate: guides/pit-release-acceptance.md
       - PIT API Contract: guides/pit-api-contract.md
       - PIT Migrations: guides/pit-migrations.md
       - Public Web Source Authoring: guides/public-web-source-authoring.md

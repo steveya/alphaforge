@@ -1,4 +1,4 @@
-"""Run the 0.1 contract tests against an installed wheel outside the checkout."""
+"""Run supported PIT workflow contracts against an installed wheel."""
 
 import os
 import subprocess
@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 
 TEST_FILES = (
     "tests/test_fred_adapter.py",
+    "tests/test_alfred_revisions.py",
     "tests/contracts/test_adapter_pit_ingestion_contract.py",
+    "tests/contracts/test_dataset_replay.py",
     "tests/test_fetch_result_ingestion.py",
     "tests/test_cftc_dtcc_adapter.py",
     "tests/public_web/test_dtcc_ppd.py",

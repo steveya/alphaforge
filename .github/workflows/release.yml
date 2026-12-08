@@ -23,7 +23,7 @@ jobs:
           python -m pip install --upgrade build twine
           python -m build
           python -m twine check dist/*.whl dist/*.tar.gz
-      - name: Verify installed wheel and 0.1 workflows
+      - name: Verify installed wheel and supported workflows
         working-directory: ${{ runner.temp }}
         run: |
           floor=$(python -c 'import sys, tomllib; deps = tomllib.load(open(sys.argv[1], "rb"))["project"]["dependencies"]; print(next(dep.replace(">=", "==") for dep in deps if dep.startswith("duckdb>=")))' "$GITHUB_WORKSPACE/pyproject.toml")
