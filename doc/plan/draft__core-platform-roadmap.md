@@ -1,6 +1,7 @@
 # Alphaforge Core Platform Roadmap
 
-**Status:** Draft for review
+**Status:** Historical design and implementation record. Use the
+[active release roadmap](active__release-roadmap.md) for current work.
 
 ## Goal
 
@@ -692,7 +693,7 @@ are satisfied. The detailed cleanup backlog lives in
 
 ### Cross-Ticket Sequencing Constraints
 
-Use the queue order above, but also respect these concrete handoff rules:
+The implementation phases used these handoff rules:
 
 - Treat `ALP-9` as a tracking umbrella. Start implementation with `ALP-10`.
 - Do not start `ALP-11` until `ALP-10` is landed.
@@ -714,18 +715,12 @@ Use the queue order above, but also respect these concrete handoff rules:
 - `ALP-22` starts immediately and remains active throughout the umbrella. Do
   not treat it as a substitute for implementation tickets.
 
-## Agent Pickup Directive
+## Current pickup
 
-If this roadmap is handed to a coding agent for implementation planning:
-
-1. start at the top of the epic queue
-2. within the active queue, pick the first non-`Done` ticket whose hard
-   prerequisites are satisfied
-3. implement only that ticket's scoped outcome
-4. update `doc/plan/migration_note.md` whenever the ticket changes downstream
-   behavior or migration expectations
-5. close the ticket in Linear first
-6. then update the mirrored status row in this plan before moving on
+The [active release roadmap](active__release-roadmap.md) identifies the next
+ticket and mirrors current release blockers from Linear. The
+[post-migration plan](active__post-migration-plan.md) records the remaining
+compatibility gates.
 
 ## Non-Goals
 
@@ -733,13 +728,3 @@ If this roadmap is handed to a coding agent for implementation planning:
 - hiding all source-specific behavior behind a generic DSL
 - forcing deep inheritance on unrelated data-source families
 - introducing abstract machinery without at least one clear downstream user
-
-## Immediate Next Step
-
-The first implementation umbrella should cover Phases 1 and 2 together:
-
-- formalize the semantic vocabulary for time, release, and availability
-- then use that vocabulary to make PIT the clearest public API in the library
-
-That is the highest-leverage path because it addresses the heaviest downstream
-pressure while setting the mathematical foundation for the rest of the platform.
