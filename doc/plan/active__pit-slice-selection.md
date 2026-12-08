@@ -50,14 +50,22 @@ reference-period bounds, anchor, and release policy.
 
 ```python
 @dataclass(frozen=True)
+class PITCutoff:
+    at: pd.Timestamp
+    boundary: Literal["inclusive", "exclusive"] = "inclusive"
+
+@dataclass(frozen=True)
+class PITObservationBounds:
+    start: pd.Timestamp
+    end: pd.Timestamp
+
+@dataclass(frozen=True, kw_only=True)
 class PITSelectionRequest:
     request_id: str
     series: SnapshotSeriesSpec
-    cutoff: pd.Timestamp
-    start_obs: pd.Timestamp | None = None
-    end_obs: pd.Timestamp | None = None
+    cutoff: PITCutoff
+    observation_bounds: PITObservationBounds | None = None
     observations: Literal["all", "latest_observation"] = "all"
-    cutoff_boundary: Literal["inclusive", "exclusive"] = "inclusive"
 
 @dataclass(frozen=True)
 class PITSelectionResult:
@@ -83,14 +91,15 @@ request IDs mapped to that decision. Return request order, then ascending
 observation order within each request. Reject duplicate IDs before reading.
 An empty batch returns typed empty tables.
 
-- Supply inclusive `start_obs` and `end_obs` in UTC, or inclusive `start_ref`
-  and `end_ref` in `series`. Both bounds are required for this API. An exact
-  observation repeats the same bound. Reject mixed reference and instant bounds.
+- Supply `PITObservationBounds` with inclusive UTC `start` and `end`, or
+  inclusive `start_ref` and `end_ref` in `series`. Both bounds are required
+  for this API. An exact observation repeats the same bound. Reject mixed
+  reference and instant bounds.
   Resolve references with the declared frequency and start or end anchor.
   Keep the source observation identity when a presentation layer relabels periods.
   Reject missing timestamps and reversed bounds. For microsecond storage,
   round the inclusive observation lower bound up and the upper bound down.
-- Require timezone-aware availability cutoffs and normalize to UTC. Inclusive
+- Require a timezone-aware `PITCutoff.at` and normalize to UTC. Inclusive
   means the release at the cutoff is eligible. Exclusive supports pre-event
   reads. Compare against the actual stored precision. With microsecond
   storage, compare inclusive to the floor using `<=` and exclusive to the ceil
@@ -148,21 +157,47 @@ Ship the single-state batch before adding convenience constructors. Functions
 can compile grids into `PITSelectionRequest` sequences without performing IO.
 
 ```python
-def snapshot_requests(series, cutoffs, *, start_obs=None, end_obs=None): ...
-def observation_history_requests(series, observation, cutoffs): ...
+def snapshot_requests(
+    series: SnapshotSeriesSpec,
+    cutoffs: Sequence[PITCutoff],
+    *,
+    observation_bounds: PITObservationBounds | None = None,
+) -> tuple[PITSelectionRequest, ...]: ...
+
+def observation_history_requests(
+    series: SnapshotSeriesSpec,
+    observation: RefPeriod | pd.Timestamp,
+    cutoffs: Sequence[PITCutoff],
+) -> tuple[PITSelectionRequest, ...]: ...
+
 def maturity_requests(
     series: SnapshotSeriesSpec,
     anchors: Sequence[tuple[RefPeriod | pd.Timestamp, pd.Timestamp]],
     offsets: Sequence[pd.Timedelta],
+    *,
+    boundary: Literal["inclusive", "exclusive"] = "inclusive",
 ) -> tuple[PITSelectionRequest, ...]: ...
 ```
 
-A rectangular strip expands requested observations and cutoffs. A maturity band
-expands each anchor over an explicit offset grid. A continuous interval of
-release events uses the release-path API. A decision-specific query can
-construct requests directly, for example with a cutoff derived from the prior
-session close and an observation window bounded by a maximum age. Preserve
-caller IDs through all paths.
+The snapshot constructor schedules one bounded request per cutoff. A maturity
+band adds each offset to its resolved anchor timestamp and preserves the
+chosen boundary in each resulting cutoff. A continuous interval of release
+events uses the release-path API. A decision-specific query can construct
+requests directly, for example with a cutoff derived from the prior session
+close and an observation window bounded by a maximum age.
+
+The snapshot constructor uses the same choice of bound forms as a batch
+request. The observation history and maturity constructors require a series
+template with neither reference endpoint set and derive exact bounds from
+each supplied observation. For a `RefPeriod`, set both reference endpoints to
+that period. For a timestamp, use the same instant at both ends of
+`PITObservationBounds`. Keep the template's series identity, anchor, frequency,
+and release policy. Reject conflicting or partial bounds during construction.
+
+Each constructor assigns request IDs deterministically in construction order,
+unique within the returned tuple even if cutoffs or offsets repeat. When
+combining tuples, assign unique IDs across the batch. Callers can also build
+requests directly with their decision IDs. The reader preserves submitted IDs.
 
 Keep alignment separate from revision eligibility. For decision-time data,
 establish eligibility at each destination's cutoff and recorded version
