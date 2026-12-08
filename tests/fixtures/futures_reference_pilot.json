@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "contracts": [
+    {
+      "venue": "CME", "root": "ES", "delivery_month": "2026-06",
+      "effective_from": "2025-12-01T00:00:00Z",
+      "available_at": "2026-01-02T00:00:00Z",
+      "source": "https://www.cmegroup.com/markets/equities/sp/e-mini-sandp500.contract-specs.html",
+      "aliases": {"first_rate_futures": "ES_M26", "paper_fixture": "ESM26"},
+      "calendar": "CME.ES", "exchange_timezone": "America/Chicago", "currency": "USD", "quote_unit": "index_point",
+      "price_format": "decimal", "multiplier": "50", "tick_size": "0.25",
+      "last_trade_at": "2026-06-18T08:30:00-05:00", "expiry_date": "2026-06-18",
+      "settlement": "cash",
+      "first_position_date": null, "first_notice_date": null, "first_delivery_date": null
+    },
+    {
+      "venue": "CBOT", "root": "ZN", "delivery_month": "2026-03",
+      "effective_from": "2025-12-01T00:00:00Z",
+      "available_at": "2026-01-02T00:00:00Z",
+      "source": "https://www.cmegroup.com/trading/interest-rates/files/us-treasury-futures-delivery-process.pdf",
+      "aliases": {"first_rate_futures": "ZN_H26"},
+      "calendar": "CBOT.ZN", "exchange_timezone": "America/Chicago", "currency": "USD", "quote_unit": "treasury_point",
+      "price_format": "treasury_32nds", "multiplier": "1000", "tick_size": "0.015625",
+      "last_trade_at": "2026-03-20T12:01:00-05:00", "expiry_date": "2026-03-20",
+      "settlement": "physical",
+      "first_position_date": "2026-02-26", "first_notice_date": "2026-02-27",
+      "first_delivery_date": "2026-03-02"
+    },
+    {
+      "venue": "NYMEX", "root": "CL", "delivery_month": "2026-04",
+      "effective_from": "2025-12-01T00:00:00Z",
+      "available_at": "2026-01-02T00:00:00Z",
+      "source": "https://www.cmegroup.com/rulebook/NYMEX/2/200.pdf",
+      "aliases": {"first_rate_futures": "CL_J26"},
+      "calendar": "NYMEX.CL", "exchange_timezone": "America/Chicago", "currency": "USD", "quote_unit": "usd_per_barrel",
+      "price_format": "decimal", "multiplier": "1000", "tick_size": "0.01",
+      "last_trade_at": "2026-03-20T13:30:00-05:00", "expiry_date": "2026-03-20",
+      "settlement": "physical",
+      "first_position_date": null, "first_notice_date": null, "first_delivery_date": "2026-04-01"
+    },
+    {
+      "venue": "EUREX", "root": "FESX", "delivery_month": "2026-03",
+      "effective_from": "2025-12-01T00:00:00Z",
+      "available_at": "2026-01-02T00:00:00Z",
+      "source": "https://sim-new.eurex.com/ex-en/markets/idx/stx/euro-stoxx-50-derivatives/products/EURO-STOXX-50-Index-Futures-160088",
+      "aliases": {"first_rate_futures": "FESX_H26"},
+      "calendar": "EUREX.FESX", "exchange_timezone": "Europe/Berlin", "currency": "EUR", "quote_unit": "index_point",
+      "price_format": "decimal", "multiplier": "10", "tick_size": "1",
+      "last_trade_at": "2026-03-20T12:00:00+01:00", "expiry_date": "2026-03-20",
+      "settlement": "cash",
+      "first_position_date": null, "first_notice_date": null, "first_delivery_date": null
+    }
+  ],
+  "sessions": [
+    {
+      "calendar": "EUREX.FESX", "exchange_timezone": "Europe/Berlin", "session_date": "2026-04-03",
+      "available_at": "2026-01-02T00:00:00Z",
+      "source": "https://www.eurex.com/ex-en/trade/trading-calendar/holiday-regulations",
+      "intervals": []
+    },
+    {
+      "calendar": "CME.ES", "exchange_timezone": "America/Chicago", "session_date": "2026-03-20",
+      "available_at": "2026-03-19T20:00:00Z",
+      "source": "https://www.cmegroup.com/education/lessons/product-e-mini-s-and-p",
+      "intervals": [["2026-03-19T17:00:00-05:00", "2026-03-20T16:00:00-05:00"]]
+    }
+  ]
+}

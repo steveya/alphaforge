@@ -142,3 +142,63 @@ print(entities[:5])
 The package ships with default US futures metadata and a generic US fallback
 pattern. If you need tighter venue rules or root-specific overrides, provide a
 YAML file through `metadata_path` or `ALPHAFORGE_FRD_FUTURES_METADATA_PATH`.
+
+## Reference terms for listed expiries
+
+Load a frozen normalized exchange reference export with
+`alphaforge.futures.FuturesReference`. The reader accepts a SHA-256 pin and
+exposes the digest of the bytes it read. The bar store and the reference
+export have their own source identities. Use the FirstRate contract ID
+returned by the adapter as a `first_rate_futures` alias.
+
+```python
+from pathlib import Path
+
+from alphaforge.futures import FuturesReference
+
+reference = FuturesReference.read(Path("reference.json"))
+spec = reference.resolve_alias(
+    "first_rate_futures", "ZN_H26", as_of="2026-02-05T15:00:00Z"
+)
+print(spec.contract_id, spec.parse_price("112-16+"), spec.tick_value)
+```
+
+The JSON object contains `schema_version` set to `1`, a `contracts` array
+and a `sessions` array. The repository's
+`tests/fixtures/futures_reference_pilot.json` illustrates the format using
+ES, ZN, CL and FESX. Its examples are bounded and the availability clocks are
+test inputs. Use a dated, frozen source export for historical or paper
+execution.
+
+Each contract row supplies:
+
+- `venue`, `root`, and `delivery_month` (`YYYY-MM`) as the canonical
+  key for products with one expiry per delivery month. `aliases` maps
+  source or broker namespaces to their exact dated symbols.
+- `effective_from`, optional `effective_until`, `available_at`, optional
+  `published_at`, and a `source` reference. Timestamps must carry a UTC
+  offset. At a decision, the reader uses the latest effective version known
+  by that time. A newer effective row supersedes the older row, and the
+  lookup fails once the newer row ends unless another version applies.
+- `calendar`, `exchange_timezone` (IANA name), `currency`, `quote_unit`,
+  `price_format`, `multiplier`, and `tick_size`. Supply multiplier and
+  tick size as decimal strings or integers. `treasury_32nds` supports the
+  half-32nds display convention used by ZN. The price parser also accepts
+  exact decimal prices, including negative commodity prices.
+- `last_trade_at`, `expiry_date`, `settlement` (`cash` or `physical`),
+  `first_position_date`, `first_notice_date`, and `first_delivery_date`.
+  The three delivery keys are required and may be null when the source
+  establishes that a deadline is inapplicable. Physical settlement
+  requires a first delivery date. Dates retain their exchange-local
+  meaning, with the time supplied separately where the source provides one.
+
+Each session row supplies `calendar`, `exchange_timezone`, `session_date`,
+`source`, `available_at`, optional `published_at`, and an ordered list of
+half-open `intervals` as `[open, close]` timestamp pairs. An empty list
+represents a known closure. A missing session raises `LookupError`. Query
+using `reference.session(spec.calendar, session_date, as_of=decision_at)`.
+
+Contract lookups also return terms for expired positions. The order planner
+uses the returned session, last-trade and delivery facts to apply its own
+eligibility, roll and broker cutoff policies. For Eurex bars, configure the
+FirstRate loader's venue and session metadata explicitly for each root.
