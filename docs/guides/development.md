@@ -50,9 +50,9 @@ build check for pull requests.
 The build runs the 0.1 workflow suite from the installed wheel with the DuckDB
 minimum declared in `pyproject.toml` and the newest version pip resolves for the
 runner. The suite covers FRED snapshot cache parity and rejection on ingestion,
-DTCC revision cutoffs and repeated ingestion, First Rate restart recovery,
-Ezoic cache clocks, and single-writer PIT publication and rollback. Tests use
-local fixtures and run outside the checkout.
+DTCC revision cutoffs and repeated ingestion, First Rate restart recovery
+and exact FX close marks, Ezoic cache clocks, and single-writer PIT publication
+and rollback. Tests use local fixtures and run outside the checkout.
 
 To run the suite locally, create an isolated environment and install the
 verified candidate wheel and pytest. Repeat in a new environment with

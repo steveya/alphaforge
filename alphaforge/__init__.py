@@ -51,6 +51,7 @@ from .features.template import FeatureTemplate, ParamSpec, SliceSpec
 from .futures import (
     FirstRateBarsAdapter,
     FirstRateBarsConfig,
+    FirstRateCloseMarks,
     FirstRateFuturesAdapter,
     FirstRateFuturesArtifacts,
     FirstRateFuturesConfig,
@@ -164,6 +165,7 @@ __all__ = [
     "PITDataSource",
     "ShortRateDataset",
     "FirstRateBarsAdapter",
+    "FirstRateCloseMarks",
     "FirstRateBarsConfig",
     "FirstRateFuturesAdapter",
     "FirstRateFuturesArtifacts",

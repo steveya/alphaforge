@@ -15,6 +15,7 @@ TEST_FILES = (
     "tests/public_web/test_dtcc_ppd.py",
     "tests/test_first_rate_futures_loader.py",
     "tests/test_first_rate_bars.py",
+    "tests/test_first_rate_fx_marks.py",
     "tests/public_web/test_ezoic_adrevenue_daily.py",
     "tests/test_pit_gdp_derived.py",
     "tests/test_pit_publication.py",

@@ -44,6 +44,9 @@ reran 11 nowcast-data and 16 positioning tests.
   snapshot rejection. Replaying the DTCC acquisition keeps exactly two
   revision rows and gives the same snapshots a microsecond before and at
   each release.
+- Included the two First Rate FX close-mark tests once that change landed on
+  main. They cover source hashes, UTC availability across daylight saving time,
+  date bounds, absent marks, and invalid or duplicate requests. [Close-mark PR](https://github.com/steveya/alphaforge/pull/26).
 
 ## Refactoring and abstraction review
 

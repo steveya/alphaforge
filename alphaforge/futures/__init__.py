@@ -8,11 +8,13 @@ from .metadata import FirstRateFuturesRootMetadata, load_first_rate_futures_meta
 from .raw_bars import (
     FirstRateBarsAdapter,
     FirstRateBarsConfig,
+    FirstRateCloseMarks,
     build_first_rate_bars_context,
 )
 
 __all__ = [
     "FirstRateBarsAdapter",
+    "FirstRateCloseMarks",
     "FirstRateBarsConfig",
     "FirstRateFuturesAdapter",
     "FirstRateFuturesArtifacts",
