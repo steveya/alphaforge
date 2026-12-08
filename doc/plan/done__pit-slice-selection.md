@@ -1,7 +1,7 @@
 # Point-in-time slice selection
 
-Status: active. Last synced with Linear on 2026-12-08.
-ALP-64 is in progress. [ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants).
+Status: complete. Last synced with Linear on 2026-12-08.
+[ALP-61](https://linear.app/quant-macro/issue/ALP-61/pit-slices-select-and-replay-observation-vintage-and-recorded-time) · [ALP-69](https://linear.app/quant-macro/issue/ALP-69/pit-recorded-history-verify-reader-visible-wall-clock-cutoffs).
 
 This is the API design for selecting histories, revision paths, and
 decision-specific feature windows from Alphaforge. Existing snapshot, tape,
@@ -154,8 +154,8 @@ Release-rank selection and fixed elapsed maturity may form different diagonals.
 
 ## Slice construction and alignment
 
-Ship the single-state batch before adding convenience constructors. Functions
-can compile grids into `PITSelectionRequest` sequences without performing IO.
+The convenience constructors compile grids into `PITSelectionRequest`
+sequences without performing IO.
 
 ```python
 def snapshot_requests(
@@ -220,9 +220,9 @@ can predate acceptance, a writer can roll back, and an upsert can replace the
 stored insertion timestamp. Wall-clock insertion fields alone cannot answer
 which historical variant a reader saw.
 
-Add commit history as an opt-in single-writer slice for one release-backed
-ingestion route. Assign an immutable version identity and an ordered commit
-within one lineage. Preserve the logical release and its accepted variant,
+Commit history is an opt-in single-writer path for exact-timestamp,
+single-series release acquisitions. Each commit has an immutable version ID
+and a sequence within one lineage. Preserve the logical release and its accepted variant,
 the acquisition reference, and explicit supersession evidence. Publish a
 version only when its rows and provenance are committed together. A retry can
 reuse its accepted application identity. A rollback exposes no new version.
@@ -298,7 +298,7 @@ Its verified selection wrapper requires ALP-54.
 | 2 | [ALP-62](https://linear.app/quant-macro/issue/ALP-62/pit-alignment-preserve-source-identity-missing-states-and-freshness) | Alignment with complete source identity, missing states, and freshness | Done | ALP-50 |
 | 3 | [ALP-54](https://linear.app/quant-macro/issue/ALP-54/pit-retrieval-batch-per-decision-cutoffs-with-measured-downstream) | Single-state and archive batch with matched downstream benchmarks | Done | ALP-50, ALP-63 |
 | 4 | [ALP-65](https://linear.app/quant-macro/issue/ALP-65/pit-slice-geometry-construct-snapshot-observation-and-maturity) | Pure geometry constructors and installed consumer parity | Done | ALP-54 |
-| 5 | [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants) | Bounded committed version history and version-owning selection | In Progress | ALP-50, ALP-51, ALP-54 |
+| 5 | [ALP-64](https://linear.app/quant-macro/issue/ALP-64/pit-recorded-history-resolve-immutable-committed-release-variants) | Bounded committed version history and version-owning selection | Done | ALP-50, ALP-51, ALP-54 |
 
 The pin and identity prerequisites are Done. Verify current Linear states
 before picking up a slice. The 1.0 release publication is an independent
@@ -326,6 +326,12 @@ ALP-65 delivered the three slice constructors. The installed workflow test
 verifies matching cells across shapes and distinct forecast, fit, and
 label clocks against a retained pin. [PR #52](https://github.com/steveya/alphaforge/pull/52).
 
+ALP-64 delivered exact committed-version selection for an adopted local
+lineage. The final review verified competing writers, interrupted commits,
+older receipt overlap, and full predecessor verification. The installed
+workflow queries the same cutoff against original and corrected commits.
+[PR #53](https://github.com/steveya/alphaforge/pull/53).
+
 The synthetic benchmark compares the Currency Factors last-observation read
 with a wider nowcast monthly history. The comparison hashes request IDs,
 series, raw observation dates, release timestamps, and values. Hashes and row
@@ -350,3 +356,9 @@ The history ticket owns isolated reads across accepted versions. Both gates
 are required to close the wave. Tagging and
 publishing 1.0, broader checkpointing, and changing the storage engine are
 separate work.
+
+## Follow-on
+
+ALP-69 tracks evidence and resolution for reader-visible wall-clock cutoffs.
+The exact committed-version path already supports reproducible selection by
+recorded ID. [ALP-69](https://linear.app/quant-macro/issue/ALP-69/pit-recorded-history-verify-reader-visible-wall-clock-cutoffs).

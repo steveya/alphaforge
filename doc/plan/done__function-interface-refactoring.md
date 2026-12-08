@@ -57,7 +57,7 @@ ruff check alphaforge --select PLR0913 --config 'lint.pylint.max-args=5' --exit-
 | [`table_schema` and `event_table_schema`](../../alphaforge/data/public_web/schema_helpers.py) | 11 / 2 / 1 and 10 / 2 / 1 | Keep fine-grained schema fields explicit. Use narrower existing helpers where their defaults match the schema. |
 | [`melt_to_pit_format`](../../alphaforge/data/transforms/utils.py) | 7 / 7 / 7 | Both provider transform callers name all seven inputs. Defer changes until there is a clear benefit at those call sites. |
 
-In the [PIT slice design](active__pit-slice-selection.md), availability time
+In the [PIT slice design](done__pit-slice-selection.md), availability time
 and its boundary travel together as `PITCutoff`. `PITObservationBounds`
 owns both ends of an instant range. Anchored reference bounds stay on the
 existing `SnapshotSeriesSpec`. The resulting request has five named inputs
