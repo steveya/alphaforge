@@ -74,6 +74,10 @@ def test_ezoic_cache_hit_preserves_original_cutoff(tmp_path, url_type) -> None:
     assert manifest.payload_sha256 == sha256(payload).hexdigest()
     assert manifest.acquired_at_utc == acquired_at.isoformat()
     assert manifest.payload_kind == "http_response"
+    assert manifest.retention == "replaceable_cache"
+    assert manifest.result_kind == "snapshot"
+    assert manifest.availability_basis == "snapshot"
+    assert manifest.availability_precision == "timestamp"
     assert manifest.observed_entities == tuple(first["entity_id"])
     export.unlink()
     source._now_fn = lambda: acquired_at + pd.Timedelta(hours=1)

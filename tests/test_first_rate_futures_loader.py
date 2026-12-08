@@ -209,6 +209,10 @@ def test_context_adapter_reads_manifest_and_fetches_data(tmp_path) -> None:
     manifest = adapter.get_acquisition_manifest(result.dataset)
     assert result.acquisitions[0].manifest == manifest
     assert manifest.payload_kind == "published_parquet"
+    assert manifest.retention == "current_publication"
+    assert manifest.result_kind == "observations"
+    assert manifest.availability_basis == "none"
+    assert manifest.availability_precision == "none"
     assert manifest.observed_entities == ("ES",)
     assert manifest.payload_sha256 == sha256(
         (artifact_root / "continuous_eod_research/data.parquet").read_bytes()

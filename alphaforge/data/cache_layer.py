@@ -19,7 +19,14 @@ from typing import Optional
 import duckdb
 import pandas as pd
 
-from .acquisition import AcquisitionManifest, build_acquisition_manifest, configured_source_id
+from .acquisition import (
+    AcquisitionManifest,
+    _build_acquisition_manifest,
+    _PayloadEvidence,
+    _ReceiptFormat,
+    _ReceiptOrigin,
+    configured_source_id,
+)
 from .contracts import AvailabilityPrecision, DatasetContract, FetchPolicy, resolve_fetch_policy
 from .query import Query
 from .types import CacheManifest, StaleDataWarning
@@ -649,20 +656,21 @@ def record_adapter_acquisition(
     request = query if series_key is None else Query(
         query.table, [], start=query.start, end=query.end, asof=query.asof, entities=[series_key],
     )
-    receipt = build_acquisition_manifest(
+    receipt = _build_acquisition_manifest(
         frame,
-        source=source,
         query=request,
-        configuration=configured_source_id(source, cache.namespace if cache is not None else namespace),
-        acquired_at=acquired_at,
-        payload_sha256=sha256(payload).hexdigest(),
-        payload_kind="normalized_parquet",
-        parser_version=parser_version,
-        result_kind=contract.result_kind,
-        availability_basis=contract.availability_basis,
-        availability_precision=contract.availability_precision,
-        units=units,
-        retention="replaceable_cache" if cache is not None else "none",
+        origin=_ReceiptOrigin(
+            source=source,
+            configuration=configured_source_id(source, cache.namespace if cache is not None else namespace),
+            parser_version=parser_version,
+        ),
+        payload=_PayloadEvidence(
+            kind="normalized_parquet",
+            sha256=sha256(payload).hexdigest(),
+            retention="replaceable_cache" if cache is not None else "none",
+            acquired_at=acquired_at,
+        ),
+        receipt_format=_ReceiptFormat(result=contract, units=units),
     )
     if cache is not None:
         cache._store_fetch(

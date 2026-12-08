@@ -9,8 +9,11 @@ plus a cache_manifest table for tracking freshness.
 
 from __future__ import annotations
 
+import json
 import warnings
 from datetime import timedelta
+from hashlib import sha256
+from uuid import UUID
 
 import duckdb
 import pandas as pd
@@ -61,6 +64,80 @@ def _market_df():
             "value": [480.0, 482.5, 479.0],
         }
     )
+
+
+@pytest.mark.parametrize("retain", [False, True])
+def test_adapter_receipt_preserves_exact_payload_and_manifest(tmp_path, monkeypatch, retain):
+    from alphaforge.data import acquisition
+    from alphaforge.data.cache_layer import CacheLayer, record_adapter_acquisition
+    from alphaforge.data.contracts import DatasetContract
+    from alphaforge.data.query import Query
+
+    acquisition_id = UUID(int=1)
+    monkeypatch.setattr(acquisition, "uuid4", lambda: acquisition_id)
+    path = str(tmp_path / "receipt.duckdb")
+    frame = _pit_df().iloc[[0, 0, 2]].assign(value=[1.0, 1.05, 2.0])
+    payload = frame.iloc[[1, 2]].to_parquet(index=False)
+    entity = "cot.tff.eur.net"
+    query = Query(
+        "fixture.revisions", ["value"], start=pd.Timestamp("2025-01-01"),
+        end=pd.Timestamp("2025-03-31"), asof=pd.Timestamp("2025-03-10"),
+        entities=[entity, "other"],
+    )
+    contract = DatasetContract(
+        frozenset({"value"}), "revisions", availability_basis="release",
+        availability_precision="timestamp", supports_asof=True,
+    )
+    expected = json.dumps({
+        "acquisition_id": acquisition_id.hex,
+        "source": "fixture",
+        "dataset": "fixture.revisions",
+        "configured_source_id": sha256(
+            b'["fixture", "cache-scope"]' if retain else b'["fixture", "adapter-scope"]'
+        ).hexdigest(),
+        "acquired_at_utc": "2025-03-11T04:00:00+00:00",
+        "payload_kind": "normalized_parquet",
+        "payload_sha256": sha256(payload).hexdigest(),
+        "parser_version": "fixture:2",
+        "schema_version": 1,
+        "result_kind": "revisions",
+        "availability_basis": "release",
+        "availability_precision": "timestamp",
+        "requested_start": "2025-01-01T00:00:00+00:00",
+        "requested_end": "2025-03-31T00:00:00+00:00",
+        "requested_asof": "2025-03-10T00:00:00+00:00",
+        "requested_entities": [entity],
+        "observed_start": "2025-01-31T00:00:00+00:00",
+        "observed_end": "2025-02-28T00:00:00+00:00",
+        "observed_entities": [entity],
+        "row_count": 2,
+        "units": [["value", "contracts"]],
+        "retention": "replaceable_cache" if retain else "none",
+        "manifest_version": 1,
+    }, sort_keys=True, separators=(",", ":"))
+
+    with duckdb.connect(path) as conn:
+        cache = CacheLayer(conn, namespace="cache-scope")
+        manifest = record_adapter_acquisition(
+            frame, query=query, source="fixture", namespace="adapter-scope", contract=contract,
+            parser_version="fixture:2", acquired_at=pd.Timestamp("2025-03-11T06:00:00+02:00"),
+            cache=cache if retain else None, series_key=entity, variant="frozen",
+            units=(("value", "contracts"),),
+        )
+        assert manifest.to_json() == expected
+        assert acquisition.AcquisitionManifest.from_json(expected) == manifest
+        rows = conn.execute("SELECT payload, acquisition_manifest FROM cache_fetches").fetchall()
+        assert rows == ([(payload, expected)] if retain else [])
+
+    if retain:
+        with duckdb.connect(path) as conn:
+            cache = CacheLayer(conn, namespace="cache-scope")
+            assert cache.get_acquisition_manifest(acquisition_id.hex) == manifest
+            hit = cache.lookup_fetch_with_manifest(
+                query=query, source="fixture", is_pit=True, series_key=entity, variant="frozen",
+            )
+            assert hit is not None and hit[2] == manifest
+            assert hit[0]["value"].tolist() == [1.05, 2.0]
 
 
 # ---------------------------------------------------------------------------

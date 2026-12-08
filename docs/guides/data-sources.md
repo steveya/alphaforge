@@ -279,8 +279,8 @@ the oldest reused acquisition.
 
 ### Acquisition manifests
 
-FRED snapshots, DTCC daily revisions, and current First Rate futures
-publications attach an `AcquisitionManifest` to each successful
+FRED snapshots, ALFRED revisions, DTCC daily revisions, and current First Rate
+futures publications attach an `AcquisitionManifest` to each successful
 `AcquisitionMetadata.manifest`. Ezoic exposes the receipt separately through
 `fetch_with_manifest(query)` and `get_cached_manifest()`.
 
@@ -296,6 +296,7 @@ within a range. A failed entity appears in `FetchResult.failures`.
 | Workflow | Bytes covered by the digest | Acquisition clock | Retention |
 | --- | --- | --- | --- |
 | FRED snapshot and DTCC daily revisions | The normalized Parquet bytes of the adapter result | Successful provider read in the adapter | A configured cache keeps the current matching acquisitions. Overlapping refreshes can replace them. |
+| ALFRED revisions | The normalized Parquet bytes of the adapter result | Successful provider read in the adapter | The receipt remains available on the fetch result. The adapter does not retain the normalized Parquet bytes. |
 | Ezoic public export | The HTTP response body | Original successful HTTP retrieval | The configured HTTP cache holds the current response for its cache key and partition. |
 | First Rate futures | The published Parquet file for the dataset | Local materialization | The artifact directory holds the current publication. A rebuild replaces it. |
 
