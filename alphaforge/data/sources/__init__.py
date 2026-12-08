@@ -24,8 +24,8 @@ def discover_adapters() -> dict[str, type[SourceAdapter]]:
     Example
     -------
     >>> adapters = discover_adapters()
-    >>> adapters.keys()
-    dict_keys(['tiingo', 'fred', 'cftc', 'dtcc'])
+    >>> sorted(adapters)
+    ['alfred', 'cftc', 'dtcc', 'fred', 'tiingo']
     """
     import sys
 

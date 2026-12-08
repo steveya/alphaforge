@@ -12,6 +12,15 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### ALFRED date-precision histories
+
+Applications that need revision histories can opt into `macro.alfred.revisions`.
+Rebuild in a separate store when moving from FRED selected snapshots so the
+snapshot cutoffs and durable next-UTC-day timestamps do not mix. The new
+route requires inclusive observation bounds and a separate provider vintage
+cutoff. Preserve the provider labels in lineage when comparing an existing
+snapshot with the rebuilt history. [ALFRED source guide](data-sources.md#bounded-alfred-revisions).
+
 ### Distribution upgrade
 
 - Create a fresh environment for the `steveya-alphaforge` distribution and

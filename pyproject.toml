@@ -49,6 +49,7 @@ docs = [
 [project.entry-points."alphaforge.source_adapters"]
 tiingo = "alphaforge.data.sources.tiingo:TiingoAdapter"
 fred = "alphaforge.data.sources.fred:FREDSourceAdapter"
+alfred = "alphaforge.data.sources.alfred:ALFREDRevisionAdapter"
 cftc = "alphaforge.data.sources.cftc:CFTCAdapter"
 dtcc = "alphaforge.data.sources.dtcc:DTCCAdapter"
 

@@ -380,6 +380,56 @@ provider, registration alias, dataset and acquisition provenance. The returned
 count is rows submitted, including idempotent resubmissions, rather than newly
 inserted rows.
 
+### Bounded ALFRED revisions
+
+Use the `alfred` adapter and `macro.alfred.revisions` to load an observation
+interval through a provider vintage date. All three dates are required UTC
+date labels. `start` and `end` are inclusive observation dates. `asof` is the
+inclusive provider vintage cutoff. Earlier vintage dates can appear for
+observations in the interval. The existing `macro.fred` dataset continues to
+return selected snapshots.
+
+```python
+import os
+
+from alphaforge import ingest_fetch_result
+from alphaforge.data.context import DataContext
+from alphaforge.data.sources.alfred import ALFRED_REVISIONS, ALFREDRevisionAdapter
+
+ctx = DataContext.from_adapters(
+    ALFREDRevisionAdapter(api_key=os.environ["FRED_API_KEY"]),
+    store=store,
+)
+revisions = ctx.load(
+    ALFRED_REVISIONS,
+    columns=["value", "meta_json"],
+    entities=["GDP"],
+    start="2020-01-01",
+    end="2024-12-31",
+    asof="2025-03-31",
+)
+ingest_fetch_result(ctx.pit, revisions, date_availability="next_day")
+```
+
+ALFRED real-time periods carry inclusive validity dates. The result preserves
+each period's start as the raw vintage label and caps the end at the request's
+vintage cutoff. To compare with a FRED snapshot selected for March 31,
+read the ingested revisions at April 1, 00:00 UTC. This applies the explicit
+next-day availability policy to both the earliest release and later
+revisions. [FRED observations API](https://fred.stlouisfed.org/docs/api/fred/series_observations.html).
+[ALFRED output formats](https://alfred.stlouisfed.org/help/downloaddata#outputformats).
+
+The API's `.` marker before an observation has a numeric value is omitted.
+A `.` following a numeric period is preserved as a missing revision so
+series extraction stops carrying that earlier value forward. Strict PIT
+ingestion rejects a history containing a withdrawal before writing any of
+that result's rows. Overlapping periods or numeric periods that expire
+without an explicit replacement fail acquisition.
+
+Each successful entity has a normalized acquisition receipt for the requested
+bounds. Acquisitions are fresh and the adapter does not retain a replay
+payload. Query bounds and receipt coverage describe only the acquired window.
+
 ### Compatibility boundary
 
 These older patterns still work during migration, but they are not the
