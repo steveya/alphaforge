@@ -19,6 +19,8 @@ Existing series readers remain available. When migrating a loop, assign
 one request ID per intended series and decision, preserve exact cutoff and
 observation bounds, and compare source identities as well as selected values.
 The replay store checks every request against the pin's recorded scope.
+Pin capture now uses the caller's catalog and schema search path. Check and
+recapture pins made with a nondefault search path by older releases.
 
 ### Staleness and source identity
 

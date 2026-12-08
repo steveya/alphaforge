@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Sequence
 
@@ -11,18 +13,28 @@ import pandas as pd
 from ._selection import PITSelectionResult, ResolvedSelection
 from .exceptions import PITContractError
 
-_UTC = "datetime64[ns, UTC]"
+_REQUEST_UTC = "datetime64[ns, UTC]"
+_STORED_UTC = "datetime64[us, UTC]"
 _ROW_SCHEMA = {
-    "request_id": "object", "series_key": "object", "cutoff": _UTC,
-    "cutoff_boundary": "object", "source_obs_date": _UTC, "source_asof_utc": _UTC,
-    "value": "float64", "release_time_utc": _UTC, "revision_id": "object",
-    "source": "object", "meta_json": "object", "ingested_utc": _UTC,
+    "request_id": "object", "series_key": "object", "cutoff": _REQUEST_UTC,
+    "cutoff_boundary": "object", "source_obs_date": _STORED_UTC, "source_asof_utc": _STORED_UTC,
+    "value": "float64", "release_time_utc": _STORED_UTC, "revision_id": "object",
+    "source": "object", "meta_json": "object", "ingested_utc": _STORED_UTC,
 }
 _REQUEST_SCHEMA = {
-    "request_id": "object", "series_key": "object", "cutoff": _UTC,
-    "cutoff_boundary": "object", "start_obs": _UTC, "end_obs": _UTC,
-    "candidate_observation": _UTC, "row_count": "int64", "outcome": "object", "coverage": "object",
+    "request_id": "object", "series_key": "object", "cutoff": _REQUEST_UTC,
+    "cutoff_boundary": "object", "start_obs": _REQUEST_UTC, "end_obs": _REQUEST_UTC,
+    "candidate_observation": _STORED_UTC, "row_count": "int64", "outcome": "object", "coverage": "object",
 }
+
+_PIT_BINDINGS = """
+SELECT database_name, schema_name, table_oid AS identity, temporary
+FROM duckdb_tables() WHERE lower(table_name) = 'pit_observations'
+UNION ALL
+SELECT database_name, schema_name, view_oid, temporary
+FROM duckdb_views() WHERE lower(view_name) = 'pit_observations'
+ORDER BY 1, 2, 3
+"""
 
 # Rank the full eligible group before applying a policy. For newest-observation
 # requests, resolve the raw latest observation before filtering unavailable ranks.
@@ -67,6 +79,26 @@ def duckdb_timestamp(value: pd.Timestamp, *, round_up: bool = False) -> datetime
     return floor + timedelta(microseconds=1) if round_up and value.nanosecond else floor
 
 
+@contextmanager
+def committed_pit_reader(connection: duckdb.DuckDBPyConnection) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Read committed PIT rows with the caller's relation lookup rules."""
+    context = connection.sql("SELECT current_setting('search_path')").fetchone()
+    assert context is not None
+    bindings = connection.sql(_PIT_BINDINGS).fetchall()
+    if any(temporary for _, _, _, temporary in bindings):
+        raise PITContractError("Committed PIT reads require a persisted table, without a temporary shadow.")
+    with connection.cursor() as reader:
+        if context[0]:
+            try:
+                reader.execute("SET search_path = ?", [context[0]])
+            except duckdb.CatalogException as exc:
+                raise PITContractError("The PIT schema must exist in the committed store.") from exc
+        reader.begin()
+        if bindings != reader.execute(_PIT_BINDINGS).fetchall():
+            raise PITContractError("The PIT table binding differs from the committed store.")
+        yield reader
+
+
 def _request_parameters(items: Sequence[ResolvedSelection]) -> pd.DataFrame:
     records = []
     for ordinal, item in enumerate(items):
@@ -76,6 +108,8 @@ def _request_parameters(items: Sequence[ResolvedSelection]) -> pd.DataFrame:
         horizon = pd.Timedelta(parameter) if mode == "horizon" else pd.Timedelta(0)
         if pd.isna(horizon):
             raise PITContractError("A PIT selection horizon must be a valid duration.")
+        seconds = int(horizon.days) * 86_400 + int(horizon.seconds)
+        horizon_us = seconds * 1_000_000 + int(horizon.microseconds)
         records.append({
             "ordinal": ordinal, "series_key": item.request.series.series_key,
             "lower_obs": duckdb_timestamp(item.bounds.start.tz_localize(None), round_up=True),
@@ -83,7 +117,7 @@ def _request_parameters(items: Sequence[ResolvedSelection]) -> pd.DataFrame:
             "release_bound": duckdb_timestamp(cutoff.at.tz_localize(None), round_up=exclusive),
             "exclusive": exclusive, "mode": mode,
             "rank": min(parameter, 2**63 - 1) if isinstance(parameter, int) else 0,
-            "horizon_us": int(horizon // pd.Timedelta(microseconds=1)),
+            "horizon_us": min(horizon_us, 2**63 - 1),
             "newest_only": item.request.observations == "latest_observation",
         })
     # DuckDB binds physical TIMESTAMP (microseconds), including dates beyond
@@ -97,6 +131,14 @@ def _empty(schema: dict[str, str]) -> pd.DataFrame:
     return pd.DataFrame({name: pd.Series(dtype=dtype) for name, dtype in schema.items()})
 
 
+def _requested_times(values: list[pd.Timestamp]) -> pd.Series:
+    try:
+        return pd.Series(values, dtype=_REQUEST_UTC)
+    except (OverflowError, pd.errors.OutOfBoundsDatetime):
+        # A single timestamp dtype cannot represent every year and submicrosecond instant.
+        return pd.Series(values, dtype="object")
+
+
 def read_selection_batch(
     connection: duckdb.DuckDBPyConnection,
     items: Sequence[ResolvedSelection],
@@ -107,9 +149,7 @@ def read_selection_batch(
         return PITSelectionResult(_empty(_ROW_SCHEMA), _empty(_REQUEST_SCHEMA), pin)
 
     parameters = _request_parameters(items)
-    # A separate reader excludes caller writes. One SELECT fixes a common
-    # committed state across the entire batch.
-    with connection.cursor() as reader:
+    with committed_pit_reader(connection) as reader:
         reader.register("pit_selection_requests", parameters)
         result = reader.execute(_SELECTION_SQL).fetchdf()
 
@@ -119,10 +159,10 @@ def read_selection_batch(
     requests = pd.DataFrame({
         "request_id": [item.request.request_id for item in items],
         "series_key": [item.request.series.series_key for item in items],
-        "cutoff": [item.request.cutoff.at for item in items],
+        "cutoff": _requested_times([item.request.cutoff.at for item in items]),
         "cutoff_boundary": [item.request.cutoff.boundary for item in items],
-        "start_obs": [item.bounds.start for item in items],
-        "end_obs": [item.bounds.end for item in items],
+        "start_obs": _requested_times([item.bounds.start for item in items]),
+        "end_obs": _requested_times([item.bounds.end for item in items]),
         "candidate_observation": pd.to_datetime(candidates.where(parameters["newest_only"]), utc=True),
         "row_count": counts,
         "outcome": "no_match",
@@ -132,11 +172,13 @@ def read_selection_batch(
     rank_missing = (parameters["mode"] == "rank") & (exact | parameters["newest_only"]) & candidates.notna()
     requests.loc[rank_missing, "outcome"] = "rank_unavailable"
     requests.loc[counts > 0, "outcome"] = "matched"
+    requests = requests.astype({
+        name: dtype for name, dtype in _REQUEST_SCHEMA.items() if dtype != _REQUEST_UTC
+    })
 
     coordinates = requests.loc[chosen["ordinal"], ["request_id", "series_key", "cutoff", "cutoff_boundary"]]
     rows = pd.concat([coordinates.reset_index(drop=True), chosen.drop(columns=["ordinal", "candidate"])], axis=1)
     for name in ("source_obs_date", "source_asof_utc", "release_time_utc", "ingested_utc"):
         rows[name] = pd.to_datetime(rows[name], utc=True)
-    if rows.empty:
-        rows = _empty(_ROW_SCHEMA)
+    rows = rows.astype({name: dtype for name, dtype in _ROW_SCHEMA.items() if name != "cutoff"})
     return PITSelectionResult(rows, requests, pin)

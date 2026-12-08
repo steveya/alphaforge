@@ -320,13 +320,22 @@ have separate gates. The Currency Factors batch benchmark can encode
 observation-age limits as explicit bounds. Preserve existing compatibility
 choices during migration and keep selection shared where contracts agree.
 
-Benchmark matched narrow currency-score and wider nowcast windows. Compare
-values, source identities, release clocks, missing states, repeated cutoffs
-with unique request IDs, and staleness before measuring speed. Test duplicate
-request IDs as separate validation failures. Report cold and warm elapsed time, peak memory, and
-store size separately. Set an optimization target from the measured serial
-baseline. Validate explicit pins offline and test an installed wheel after
-adding the public API.
+The synthetic benchmark compares the Currency Factors last-observation read
+with a wider nowcast monthly history. The comparison hashes request IDs,
+series, raw observation dates, release timestamps, and values. Hashes and row
+counts matched on both workloads. The batch target was at most half the
+measured serial warm median on each workload.
+
+| Workload | Requests / selected rows | Cold, serial / batch | Warm median, serial / batch | Peak RSS, serial / batch | Store |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Currency | 990 / 990 | 0.486 s / 0.052 s | 0.473 s / 0.047 s | 234 MiB / 224 MiB | 2.51 MiB |
+| Nowcast | 1,920 / 46,080 | 4.068 s / 0.138 s | 4.096 s / 0.142 s | 225 MiB / 384 MiB | 2.01 MiB |
+
+The run used Python 3.10, pandas 2.3.3, and DuckDB 1.4.4. Cold denotes the
+first read after reopening the local store. Each mode ran in a separate
+process with three warm repetitions. Peak RSS includes interpreter and fixture
+setup. The wide batch traded higher memory for lower elapsed time.
+[Benchmark harness](../../benchmarks/pit_slices.py).
 
 Review each implementation for correctness and for refactoring and abstraction.
 Each ticket closes after its tests, documented behavior, reviews and verified

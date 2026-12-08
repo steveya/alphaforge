@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 
 from ..features.realization import FitState
 from ..pit._selection import PITSelectionRequest, PITSelectionResult
-from ..pit._selection_sql import duckdb_timestamp, read_selection_batch
+from ..pit._selection_sql import committed_pit_reader, duckdb_timestamp, read_selection_batch
 from ..pit.accessor import _PIT_TABLE, PITAccessor
 
 
@@ -34,7 +34,10 @@ def _utc(value: object) -> pd.Timestamp:
     timestamp = pd.Timestamp(value)
     if pd.isna(timestamp) or timestamp.tzinfo is None:
         raise ReplayError("Replay bounds and cutoffs require timezone-aware timestamps")
-    return timestamp.tz_convert("UTC")
+    timestamp = timestamp.tz_convert("UTC")
+    if not 1 <= timestamp.year <= 9999:
+        raise ReplayError("Replay timestamps must be in UTC years 1 through 9999.")
+    return timestamp
 
 
 @dataclass(frozen=True)
@@ -276,8 +279,7 @@ class DatasetReplayStore:
 
     def capture_pit(self, pit: PITAccessor, bounds: PITReplayBounds) -> str:
         """Freeze one committed, bounded row state with its original PIT lineage."""
-        # A separate cursor reads committed state even if the caller is in a transaction.
-        with pit.conn.cursor() as reader:
+        with committed_pit_reader(pit.conn) as reader:
             rows = reader.sql(
                 f"SELECT {_PIT_COLUMNS} FROM {_PIT_TABLE} WHERE {_PIT_BOUNDS}"
                 " ORDER BY series_key, obs_date, asof_utc",

@@ -398,7 +398,8 @@ See [revision analytics and staleness helpers](pit.md#revision-analytics-and-sta
 
 ## Bounded slice batches
 
-`PITAccessor.select_slices(requests)` reads one committed view. Use
+`PITAccessor.select_slices(requests)` reads one committed view in the caller's
+catalog and schema. A temporary table shadowing the PIT table is rejected. Use
 `DatasetReplayStore.select_slices(pin, requests)` to read the verified frozen
 scope of a retained pin. The batch can repeat or reorder cutoffs. Each request
 ID must be unique. A request supplies an inclusive `PITObservationBounds`
@@ -418,10 +419,13 @@ request = PITSelectionRequest(
 result = pit.select_slices([request])
 ```
 
-Cutoffs require timezone-aware timestamps. An exclusive cutoff hides a
+Cutoffs and instant bounds require timezone-aware timestamps in UTC years
+1 through 9999. An exclusive cutoff hides a
 release available exactly at that instant. Sub-microsecond bounds are
 compared on DuckDB's microsecond storage grid while the returned request
-retains the original cutoff. A newest-observation request first chooses the
+retains the original cutoff. Stored clocks use UTC microsecond timestamps.
+Requested clocks retain their original precision, including when wide dates
+and nanosecond cutoffs require a pandas object column. A newest-observation request first chooses the
 newest observation with an eligible release, then applies its release policy.
 
 `result.rows` is ordered by request and source observation. Each row retains

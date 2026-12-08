@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 import duckdb
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -11,6 +12,7 @@ from alphaforge import (
     PITObservationBounds,
     PITSelectionRequest,
     SnapshotSeriesSpec,
+    align_pit_snapshot,
 )
 from alphaforge.pit.exceptions import PITValidationWarning
 from alphaforge.store.replay import DatasetReplayStore, PITReplayBounds, ReplayError
@@ -140,3 +142,104 @@ def test_batch_validates_ids_bounds_and_empty_schema():
         _ingest(pit)
         result = pit.select_slices([replace(anchored, observation_bounds=None)])
         assert result.rows["revision_id"].tolist() == ["revised"]
+        assert result.rows.dtypes.equals(empty.rows.dtypes)
+        assert result.requests.dtypes.equals(empty.requests.dtypes)
+
+
+def test_batch_and_pin_follow_the_callers_schema_and_reject_temp_shadow(tmp_path):
+    store = DatasetReplayStore(tmp_path)
+    request = _request()
+    frame = _events().iloc[[0]]
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        pit.upsert_pit_observations(frame)
+        conn.execute('CREATE SCHEMA "market.alt"')
+        conn.execute("SET search_path = ?", ['"market.alt",main'])
+        alternative = PITAccessor(conn)
+        alternative.upsert_pit_observations(frame.assign(value=23.0))
+        assert alternative.get_snapshot("score", request.cutoff.at).tolist() == [23.0]
+        conn.execute("SELECT unnest([1, 2])")
+        assert conn.fetchone() == (1,)
+        assert alternative.select_slices([request]).rows["value"].tolist() == [23.0]
+        assert conn.fetchone() == (2,)
+        pin = store.capture_pit(alternative, PITReplayBounds(("score",), _at(1), _at(5), _at(10)))
+        assert store.select_slices(pin, [request]).rows["value"].tolist() == [23.0]
+
+        conn.execute("CREATE TEMP TABLE PIT_OBSERVATIONS AS SELECT * FROM main.pit_observations")
+        with pytest.raises(PITContractError, match="temporary shadow"):
+            alternative.select_slices([request])
+
+
+def test_batch_checks_outside_Python_timestamp_domain_and_preserves_mixed_precision():
+    unsupported = pd.Timestamp(np.datetime64("10000-01-01", "us"), tz="UTC")
+    with pytest.raises(PITContractError, match="years 1 through 9999"):
+        PITCutoff(unsupported)
+    with pytest.raises(PITContractError, match="years 1 through 9999"):
+        PITObservationBounds(_at(1), unsupported)
+
+    tick = _at(4) + pd.Timedelta(nanoseconds=1)
+    far = pd.Timestamp("2300-01-01", tz="UTC")
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        _ingest(pit)
+        result = pit.select_slices([
+            _request("nanosecond", cutoff=PITCutoff(tick, "exclusive")),
+            _request("later", cutoff=PITCutoff(far)),
+        ])
+    assert result.requests["cutoff"].tolist() == [tick, far]
+    assert result.rows["cutoff"].tolist() == [tick, far, far]
+
+
+def test_bounded_currency_scores_match_serial_selection_and_freshness():
+    cutoff = _at(10)
+    age = pd.Timedelta(days=5)
+    start = cutoff - age
+    keys = ["fresh", "stale", "future", "withdrawn"]
+    frame = pd.DataFrame({
+        "series_key": keys,
+        "obs_date": [start, start - pd.Timedelta(microseconds=1), _at(6), _at(6)],
+        "asof_utc": [_at(8), _at(9), _at(11), _at(9)],
+        "value": [1.0, 2.0, 3.0, None],
+    })
+    requests = [
+        PITSelectionRequest(
+            request_id=key, series=SnapshotSeriesSpec(key), cutoff=PITCutoff(cutoff),
+            observation_bounds=PITObservationBounds(start, cutoff), observations="latest_observation",
+        ) for key in keys
+    ]
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        with pytest.warns(PITValidationWarning, match="null_required_rows"):
+            pit.upsert_pit_observations(frame, strict="warn")
+        result = pit.select_slices(requests)
+        bounded = pit.get_snapshot_multi(keys, cutoff, start=start, end=cutoff)
+        available = pit.get_snapshot_multi(keys, cutoff)
+
+    assert result.requests["outcome"].tolist() == ["matched", "no_match", "no_match", "matched"]
+    assert result.rows["series_key"].tolist() == bounded["series_key"].tolist()
+    assert result.rows["source_asof_utc"].tolist() == bounded["source_asof_utc"].tolist()
+    assert result.rows["value"].fillna(-1.0).tolist() == bounded["value"].fillna(-1.0).tolist()
+    states = []
+    for key in keys:
+        aligned = align_pit_snapshot(
+            available.loc[available["series_key"] == key], pd.DatetimeIndex([cutoff]),
+            snapshot_asof=cutoff, max_staleness=age,
+        )
+        states.append(aligned.iloc[0]["alignment_status"])
+    assert states == ["matched", "stale", "no_prior", "missing"]
+
+
+@pytest.mark.parametrize("days", [146000, 10**9])
+def test_horizon_wider_than_nanosecond_duration_range(days):
+    observation = pd.Timestamp("1800-01-01", tz="UTC")
+    release = pd.Timestamp("1999-01-01", tz="UTC")
+    request = _request(
+        cutoff=PITCutoff(release), bounds=PITObservationBounds(observation, observation),
+        policy={"mode": "horizon", "horizon": pd.Timedelta(np.timedelta64(days, "D"))},
+    )
+    with duckdb.connect() as conn:
+        pit = PITAccessor(conn)
+        pit.upsert_pit_observations(pd.DataFrame({
+            "series_key": ["score"], "obs_date": [observation], "asof_utc": [release], "value": [5.0],
+        }))
+        assert pit.select_slices([request]).rows["value"].tolist() == [5.0]
