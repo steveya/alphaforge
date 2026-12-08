@@ -42,3 +42,23 @@ def test_invalid_records_fail_closed(kind):
         data["extra"] = 0.0
     with pytest.raises(ValueError):
         panel(data)
+
+
+def test_utc_vintages_accept_mixed_iso_clocks_and_reject_numeric_dates():
+    data = records()
+    data.loc[1, "available_at"] = "2020-04-30T00:30:00+01:00"
+    assert panel(data).as_of("2020-04-29T23:30:00Z")["return"].iloc[0] == 0.99
+    with pytest.raises(ValueError, match="explicit date"):
+        panel(data).as_of(20200429)
+    data["observation"] = [20200131, 20200131, 20200131, 20200229]
+    with pytest.raises(ValueError, match="explicit dates"):
+        panel(data)
+
+
+@pytest.mark.parametrize("value", [True, pd.Timestamp("2020-01-01"), pd.Timedelta(days=1), 1 + 2j])
+def test_return_schema_rejects_non_decimal_values(value):
+    data = records()
+    data["return"] = data["return"].astype(object)
+    data.loc[0, "return"] = value
+    with pytest.raises(ValueError, match="real decimal"):
+        panel(data)
