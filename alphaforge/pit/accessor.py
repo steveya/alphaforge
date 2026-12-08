@@ -3,8 +3,11 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import logging
 import uuid
 import warnings
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
@@ -79,6 +82,44 @@ _PIT_PIPELINES_TABLE = "pit_pipelines"
 _PIT_PIPELINE_RUNS_TABLE = "pit_pipeline_runs"
 _PIT_EXPR_GRAPHS_TABLE = "pit_expression_graphs"
 _PIT_EXPR_GRAPH_RUNS_TABLE = "pit_expression_graph_runs"
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@contextmanager
+def _pit_write_transaction(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    record_failure: Callable[[], None] | None = None,
+    rollback_only: bool = False,
+) -> Iterator[None]:
+    # Autocommit allocates a fresh transaction ID per statement. An explicit
+    # transaction keeps its ID, and issuing a nested BEGIN would abort it.
+    transaction_id = conn.execute("SELECT txid_current()").fetchall()
+    if transaction_id == conn.execute("SELECT txid_current()").fetchall():
+        raise PITContractError(
+            "PIT materialization cannot use a connection with an open DuckDB transaction. "
+            "Commit or roll back the caller's transaction before retrying."
+        )
+    conn.execute("BEGIN TRANSACTION")
+    try:
+        yield
+        if not rollback_only:
+            conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            _LOGGER.exception("Could not roll back PIT materialization")
+        else:
+            if record_failure is not None:
+                try:
+                    record_failure()
+                except Exception:
+                    _LOGGER.exception("Could not record failed PIT materialization")
+        raise
+    if rollback_only:
+        conn.execute("ROLLBACK")
 
 
 def to_utc_naive(value):
@@ -1751,7 +1792,7 @@ class PITAccessor:
         if since_run_id is not None:
             row = self.conn.execute(
                 f"""
-                SELECT pipeline_id, max_output_asof, finished_utc
+                SELECT pipeline_id, max_output_asof, finished_utc, status
                 FROM {_PIT_PIPELINE_RUNS_TABLE}
                 WHERE run_id = ?
                 """,
@@ -1765,6 +1806,8 @@ class PITAccessor:
                     "since_run_id belongs to a different pipeline. "
                     f"Expected pipeline_id='{pipeline_id}', got '{run_pipeline_id}'."
                 )
+            if row[3] != "success":
+                raise PITContractError("since_run_id must identify a successful PIT run.")
             explicit_max_asof = row[1]
             if explicit_max_asof is not None:
                 anchors.append(to_utc_aware(explicit_max_asof))
@@ -2775,7 +2818,62 @@ class PITAccessor:
         on_engine_mismatch: EngineMismatchPolicy = "error",
     ) -> PITTransformResult:
         started_utc = pd.Timestamp.now(tz="UTC")
+        spec_obj = coerce_transform_spec(spec)
 
+        def record_failure() -> None:
+            try:
+                transform_id = spec_obj.transform_id()
+            except PITContractError:
+                # An invalid spec may not have a resolvable identity.
+                return
+            self._insert_transform_run(
+                transform_id=transform_id,
+                start_obs=start_obs,
+                end_obs=end_obs,
+                start_asof=start_asof,
+                end_asof=end_asof,
+                rows_written=0,
+                status="failed",
+                started_utc=started_utc,
+                finished_utc=pd.Timestamp.now(tz="UTC"),
+            )
+
+        publication = (
+            _pit_write_transaction(self.conn, record_failure=record_failure)
+            if persist
+            else nullcontext()
+        )
+        with publication:
+            return self._apply_transform(
+                spec_obj,
+                start_obs=start_obs,
+                end_obs=end_obs,
+                start_asof=start_asof,
+                end_asof=end_asof,
+                persist=persist,
+                overwrite=overwrite,
+                lag_policy=lag_policy,
+                allow_experimental=allow_experimental,
+                on_engine_mismatch=on_engine_mismatch,
+                started_utc=started_utc,
+            )
+
+    def _apply_transform(
+        self,
+        spec: PITTransformSpec,
+        start_obs: pd.Timestamp | None,
+        end_obs: pd.Timestamp | None,
+        start_asof: pd.Timestamp | None,
+        end_asof: pd.Timestamp | None,
+        *,
+        persist: bool,
+        overwrite: bool,
+        lag_policy: ReleaseLagPolicy | None,
+        allow_experimental: bool,
+        on_engine_mismatch: EngineMismatchPolicy,
+        started_utc: pd.Timestamp,
+    ) -> PITTransformResult:
+        """Execute a transform within the caller's publication boundary."""
         spec_obj, result_df, engine_resolution = self._materialize_transform_rows(
             spec,
             start_obs,
@@ -2804,8 +2902,6 @@ class PITAccessor:
             self._upsert_transform_metadata(spec_obj, engine_resolution.engine_used)
 
         finished_utc = pd.Timestamp.now(tz="UTC")
-        status = "success" if persist else "dry_run"
-
         if persist:
             self._insert_transform_run(
                 transform_id=spec_obj.transform_id(),
@@ -2814,7 +2910,7 @@ class PITAccessor:
                 start_asof=start_asof,
                 end_asof=end_asof,
                 rows_written=int(len(result_df)),
-                status=status,
+                status="success",
                 started_utc=started_utc,
                 finished_utc=finished_utc,
             )
@@ -2916,8 +3012,7 @@ class PITAccessor:
         ordered_steps = pipeline_spec.ordered_steps()
 
         step_frames: list[pd.DataFrame] = []
-        self.conn.execute("BEGIN TRANSACTION")
-        try:
+        with _pit_write_transaction(self.conn, rollback_only=True):
             for step in ordered_steps:
                 step_spec, result_df, _ = self._materialize_transform_rows(
                     step.normalized_spec(),
@@ -2942,10 +3037,6 @@ class PITAccessor:
                     tagged = result_df.copy()
                     tagged["step_name"] = step.name
                     step_frames.append(tagged)
-            self.conn.execute("ROLLBACK")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
 
         if not step_frames:
             base_columns = [
@@ -2982,22 +3073,47 @@ class PITAccessor:
         started_utc = pd.Timestamp.now(tz="UTC")
         run_id = str(uuid.uuid4())
         pipeline_spec = coerce_pipeline_spec(spec)
-        pipeline_id = self._upsert_pipeline_metadata(pipeline_spec)
-        effective_start_asof = self._resolve_pipeline_effective_start_asof(
-            pipeline_id=pipeline_id,
-            incremental=incremental,
-            start_asof=start_asof,
-            since_asof=since_asof,
-            since_run_id=since_run_id,
-        )
+        pipeline_id = pipeline_spec.resolved_pipeline_id()
         ordered_steps = pipeline_spec.ordered_steps()
         step_results: list[PITTransformResult] = []
         total_rows = 0
         max_output_asof: pd.Timestamp | None = None
 
-        try:
+        effective_start_asof: pd.Timestamp | None = None
+
+        def record_run(status: str) -> pd.Timestamp:
+            finished_utc = pd.Timestamp.now(tz="UTC")
+            self._insert_pipeline_run(
+                run_id=run_id,
+                pipeline_id=pipeline_id,
+                start_obs=start_obs,
+                end_obs=end_obs,
+                start_asof=start_asof,
+                end_asof=end_asof,
+                incremental=incremental,
+                requested_since_asof=since_asof,
+                effective_start_asof=effective_start_asof,
+                requested_since_run_id=since_run_id,
+                max_output_asof=max_output_asof if status == "success" else None,
+                rows_written=total_rows if status == "success" else 0,
+                step_count=len(step_results),
+                status=status,
+                started_utc=started_utc,
+                finished_utc=finished_utc,
+            )
+            return finished_utc
+
+        with _pit_write_transaction(self.conn, record_failure=lambda: record_run("failed")):
+            self._upsert_pipeline_metadata(pipeline_spec)
+            effective_start_asof = self._resolve_pipeline_effective_start_asof(
+                pipeline_id=pipeline_id,
+                incremental=incremental,
+                start_asof=start_asof,
+                since_asof=since_asof,
+                since_run_id=since_run_id,
+            )
             for step in ordered_steps:
-                result = self.apply_transform(
+                result = self._apply_transform(
                     step.normalized_spec(),
                     start_obs=start_obs,
                     end_obs=end_obs,
@@ -3008,6 +3124,7 @@ class PITAccessor:
                     lag_policy=lag_policy,
                     allow_experimental=allow_experimental,
                     on_engine_mismatch=on_engine_mismatch,
+                    started_utc=pd.Timestamp.now(tz="UTC"),
                 )
                 step_results.append(result)
                 total_rows += int(result.rows_written)
@@ -3027,52 +3144,12 @@ class PITAccessor:
                         candidate = to_utc_aware(row[0])
                         if max_output_asof is None or candidate > max_output_asof:
                             max_output_asof = candidate
-            status = "success"
-        except Exception:
-            finished_utc = pd.Timestamp.now(tz="UTC")
-            self._insert_pipeline_run(
-                run_id=run_id,
-                pipeline_id=pipeline_id,
-                start_obs=start_obs,
-                end_obs=end_obs,
-                start_asof=start_asof,
-                end_asof=end_asof,
-                incremental=incremental,
-                requested_since_asof=since_asof,
-                effective_start_asof=effective_start_asof,
-                requested_since_run_id=since_run_id,
-                max_output_asof=max_output_asof,
-                rows_written=total_rows,
-                step_count=len(step_results),
-                status="failed",
-                started_utc=started_utc,
-                finished_utc=finished_utc,
-            )
-            raise
+            finished_utc = record_run("success")
 
-        finished_utc = pd.Timestamp.now(tz="UTC")
-        self._insert_pipeline_run(
-            run_id=run_id,
-            pipeline_id=pipeline_id,
-            start_obs=start_obs,
-            end_obs=end_obs,
-            start_asof=start_asof,
-            end_asof=end_asof,
-            incremental=incremental,
-            requested_since_asof=since_asof,
-            effective_start_asof=effective_start_asof,
-            requested_since_run_id=since_run_id,
-            max_output_asof=max_output_asof,
-            rows_written=total_rows,
-            step_count=len(step_results),
-            status=status,
-            started_utc=started_utc,
-            finished_utc=finished_utc,
-        )
         return PITPipelineResult(
             pipeline_id=pipeline_id,
             run_id=run_id,
-            status=status,
+            status="success",
             step_results=tuple(step_results),
             rows_written=total_rows,
             run_started_utc=started_utc,
@@ -3233,7 +3310,7 @@ class PITAccessor:
         if since_run_id is not None:
             row = self.conn.execute(
                 f"""
-                SELECT graph_id, max_output_asof, finished_utc
+                SELECT graph_id, max_output_asof, finished_utc, status
                 FROM {_PIT_EXPR_GRAPH_RUNS_TABLE}
                 WHERE run_id = ?
                 """,
@@ -3247,6 +3324,8 @@ class PITAccessor:
                     "since_run_id belongs to a different expression graph. "
                     f"Expected graph_id='{graph_id}', got '{run_graph_id}'."
                 )
+            if row[3] != "success":
+                raise PITContractError("since_run_id must identify a successful PIT run.")
             explicit_max_asof = row[1]
             if explicit_max_asof is not None:
                 anchors.append(to_utc_aware(explicit_max_asof))
@@ -3501,8 +3580,7 @@ class PITAccessor:
         )
 
         node_frames: list[pd.DataFrame] = []
-        self.conn.execute("BEGIN TRANSACTION")
-        try:
+        with _pit_write_transaction(self.conn, rollback_only=True):
             for node in ordered_nodes:
                 result_df = self._materialize_expression_node_rows(
                     graph_id=graph_id,
@@ -3526,10 +3604,6 @@ class PITAccessor:
                     tagged = result_df.copy()
                     tagged["node_name"] = node.name
                     node_frames.append(tagged)
-            self.conn.execute("ROLLBACK")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
 
         if not node_frames:
             base_columns = [
@@ -3564,21 +3638,46 @@ class PITAccessor:
         started_utc = pd.Timestamp.now(tz="UTC")
         run_id = str(uuid.uuid4())
         graph_spec = coerce_expression_graph_spec(spec)
-        graph_id = self._upsert_expression_graph_metadata(graph_spec)
+        graph_id = graph_spec.resolved_graph_id()
         ordered_nodes = graph_spec.ordered_nodes()
-        effective_start_asof = self._resolve_expression_graph_effective_start_asof(
-            graph_id=graph_id,
-            incremental=incremental,
-            start_asof=start_asof,
-            since_asof=since_asof,
-            since_run_id=since_run_id,
-        )
 
         total_rows = 0
         node_rows_written: dict[str, int] = {}
         max_output_asof: pd.Timestamp | None = None
 
-        try:
+        effective_start_asof: pd.Timestamp | None = None
+
+        def record_run(status: str) -> pd.Timestamp:
+            finished_utc = pd.Timestamp.now(tz="UTC")
+            self._insert_expression_graph_run(
+                run_id=run_id,
+                graph_id=graph_id,
+                start_obs=start_obs,
+                end_obs=end_obs,
+                start_asof=start_asof,
+                end_asof=end_asof,
+                incremental=incremental,
+                requested_since_asof=since_asof,
+                effective_start_asof=effective_start_asof,
+                requested_since_run_id=since_run_id,
+                max_output_asof=max_output_asof if status == "success" else None,
+                rows_written=total_rows if status == "success" else 0,
+                node_count=len(node_rows_written),
+                status=status,
+                started_utc=started_utc,
+                finished_utc=finished_utc,
+            )
+            return finished_utc
+
+        with _pit_write_transaction(self.conn, record_failure=lambda: record_run("failed")):
+            self._upsert_expression_graph_metadata(graph_spec)
+            effective_start_asof = self._resolve_expression_graph_effective_start_asof(
+                graph_id=graph_id,
+                incremental=incremental,
+                start_asof=start_asof,
+                since_asof=since_asof,
+                since_run_id=since_run_id,
+            )
             for node in ordered_nodes:
                 result_df = self._materialize_expression_node_rows(
                     graph_id=graph_id,
@@ -3617,54 +3716,12 @@ class PITAccessor:
                         if max_output_asof is None or candidate > max_output_asof:
                             max_output_asof = candidate
                 total_rows += rows
-
-            status = "success"
-        except Exception:
-            finished_utc = pd.Timestamp.now(tz="UTC")
-            self._insert_expression_graph_run(
-                run_id=run_id,
-                graph_id=graph_id,
-                start_obs=start_obs,
-                end_obs=end_obs,
-                start_asof=start_asof,
-                end_asof=end_asof,
-                incremental=incremental,
-                requested_since_asof=since_asof,
-                effective_start_asof=effective_start_asof,
-                requested_since_run_id=since_run_id,
-                max_output_asof=max_output_asof,
-                rows_written=total_rows,
-                node_count=len(node_rows_written),
-                status="failed",
-                started_utc=started_utc,
-                finished_utc=finished_utc,
-            )
-            raise
-
-        finished_utc = pd.Timestamp.now(tz="UTC")
-        self._insert_expression_graph_run(
-            run_id=run_id,
-            graph_id=graph_id,
-            start_obs=start_obs,
-            end_obs=end_obs,
-            start_asof=start_asof,
-            end_asof=end_asof,
-            incremental=incremental,
-            requested_since_asof=since_asof,
-            effective_start_asof=effective_start_asof,
-            requested_since_run_id=since_run_id,
-            max_output_asof=max_output_asof,
-            rows_written=total_rows,
-            node_count=len(node_rows_written),
-            status=status,
-            started_utc=started_utc,
-            finished_utc=finished_utc,
-        )
+            finished_utc = record_run("success")
 
         return PITExpressionGraphResult(
             graph_id=graph_id,
             run_id=run_id,
-            status=status,
+            status="success",
             rows_written=total_rows,
             node_rows_written=node_rows_written,
             run_started_utc=started_utc,

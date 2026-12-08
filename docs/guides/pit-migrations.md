@@ -12,6 +12,18 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Unreleased derived publication
+
+- Commit or roll back caller-managed DuckDB transactions before invoking
+  persisted transforms, pipelines, expression graphs, or pipeline and graph
+  previews. The accessor owns the transaction for each of those calls. A
+  standalone transform with `persist=False` can still read inside a caller
+  transaction.
+- Pass only successful pipeline or graph run IDs to `since_run_id`. Use
+  `since_asof` to specify a cutoff directly. New failed run records report zero
+  committed rows and no watermark. Review and recompute affected windows if an
+  older failed run may have partially published derived rows.
+
 ### Unreleased parser and loader corrections
 
 - Refetch BEA PCE, SIDRA IPCA, EIA national gasoline and affected B3 monetary

@@ -115,6 +115,15 @@ cleanup backlog notes that future agents rely on.
 4. Update docs or plan notes when the validation strategy or migration boundary
    changes.
 
+### Before closing each ticket
+
+1. Run a code review for correctness, compatibility, failure behavior, and test
+   coverage, using the shared independent review workflow for substantive work.
+2. Run a separate refactoring and abstraction review for clear ownership,
+   repeated logic, and the cost of shared interfaces. Fix issues within the
+   ticket's scope and record both reviews and the verification of any fixes in
+   the handoff.
+
 ## Repo Tracking Configuration
 
 This repo inherits the shared Linear, planning, implementation, and review

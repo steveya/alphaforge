@@ -172,6 +172,27 @@ PIT transforms support two execution backends:
 not the history used by lag, difference, rolling, or expanding calculations.
 Incremental results match a full-history calculation at the same cutoff.
 
+## Derived publication
+
+One persisted `apply_transform`, `apply_pipeline`, or `apply_expression_graph`
+call owns one DuckDB transaction. The transaction publishes derived rows,
+overwrite deletions, specification metadata, and successful run records
+together. Pipeline steps and graph nodes see earlier writes from the same run.
+Other connections see the last committed publication until the transaction
+commits.
+
+On an error, the accessor rolls back the whole run and records a failed attempt
+after rollback when the connection and run identity are available. A failed
+attempt reports zero committed rows and has no output watermark. Pipeline step
+and graph node counts in failed records describe completed or attempted work.
+Automatic incremental execution uses successful history, and `since_run_id`
+must reference a successful run of the same pipeline or graph.
+
+Use a connection with no caller-managed transaction for these calls and for
+pipeline or graph previews. The accessor rejects an open transaction before
+making any changes. Those previews roll back their temporary writes, and
+`apply_transform(..., persist=False)` can read from a caller transaction.
+
 ## Ingestion validation contract
 
 `upsert_pit_observations(..., strict=...)` supports ingestion policy modes:
