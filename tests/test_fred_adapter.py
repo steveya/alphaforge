@@ -409,6 +409,18 @@ def test_snapshot_manifest_distinguishes_reacquisition_and_survives_cache_reopen
         assert changed.payload_sha256 != same.payload_sha256
         assert changed.requested_asof == same.requested_asof
 
+        sql = "SELECT payload FROM cache_fetches WHERE acquisition_id = ?"
+        changed_payload, = conn.execute(sql, [changed.acquisition_id]).fetchone()
+        conn.execute(
+            "UPDATE cache_fetches SET payload = ? WHERE acquisition_id = ?",
+            [b"mismatched bytes", changed.acquisition_id],
+        )
+        assert cache.get_acquisition_manifest(changed.acquisition_id) is None
+        assert cache.lookup_fetch(
+            query=narrower, source="fred", is_pit=True, series_key="GDP", variant="snapshot:2025-02-01",
+        ) is None
+        conn.execute("UPDATE cache_fetches SET payload = ? WHERE acquisition_id = ?",
+                     [changed_payload, changed.acquisition_id])
         conn.execute("UPDATE cache_fetches SET acquisition_id = NULL, acquisition_manifest = NULL")
         legacy = fred.fetch(narrower)
         assert legacy.acquisitions[0].manifest is None

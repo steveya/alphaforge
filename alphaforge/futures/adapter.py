@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -20,7 +20,7 @@ from ..data.contracts import (
 )
 from ..data.query import Query
 from ..data.types import AcquisitionMetadata, FetchResult
-from ._publication import _ACQUISITION_PATH, read_artifacts
+from ._publication import _ACQUISITION_PATH, parquet_sha256, read_artifacts
 
 DATASET_SPECS = {
     "futures.contract_5m_sparse": {
@@ -143,8 +143,12 @@ class FirstRateFuturesAdapter(SourceAdapterBase):
                 )
             data_path = self.artifact_root / _DATASET_PATHS[query.table]
             acquired = root_exists and data_path.exists() and (query.entities is None or len(query.entities) > 0)
-            df = pd.read_parquet(data_path) if acquired else pd.DataFrame()
-            manifest = self._read_acquisition_manifest(query.table) if acquired else None
+            df = pd.DataFrame()
+            manifest = None
+            if acquired:
+                with data_path.open("rb") as handle:
+                    df = pd.read_parquet(handle)
+                    manifest = self._read_acquisition_manifest(query.table, handle)
         if not len(df.columns):
             # Versions before the empty-artifact schema fix wrote zero columns.
             df = pd.DataFrame(columns=stored_columns)
@@ -171,16 +175,25 @@ class FirstRateFuturesAdapter(SourceAdapterBase):
         if dataset not in self.datasets:
             raise KeyError(f"Unsupported futures dataset: {dataset}")
         with read_artifacts(self.artifact_root, _ARTIFACT_PATHS) as root_exists:
-            if root_exists and (self.artifact_root / _DATASET_PATHS[dataset]).is_file():
-                return self._read_acquisition_manifest(dataset)
+            data_path = self.artifact_root / _DATASET_PATHS[dataset]
+            if root_exists and data_path.is_file():
+                with data_path.open("rb") as handle:
+                    return self._read_acquisition_manifest(dataset, handle)
         return None
 
-    def _read_acquisition_manifest(self, dataset: str) -> AcquisitionManifest | None:
+    def _read_acquisition_manifest(self, dataset: str, handle: BinaryIO) -> AcquisitionManifest | None:
         path = self.artifact_root / _ACQUISITION_PATH
-        if not path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            manifest = AcquisitionManifest.from_dict(data[dataset])
+        except (FileNotFoundError, AttributeError, KeyError, TypeError, ValueError):
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return AcquisitionManifest.from_dict(data[dataset])
+        if (
+            manifest.source != self.source_name or manifest.dataset != dataset
+            or manifest.payload_sha256 != parquet_sha256(handle)
+        ):
+            return None
+        return manifest
 
     @staticmethod
     def _select_observations(df: pd.DataFrame, spec: dict[str, str], query: Query) -> pd.DataFrame:

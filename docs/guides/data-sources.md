@@ -312,7 +312,8 @@ provider. For First Rate, use
 `FirstRateFuturesAdapter.get_acquisition_manifest(dataset)`. Ezoic can read
 its receipt and rebuild the coverage summary from a cached response with the
 installed parser. An absent receipt means the acquisition evidence is
-unavailable. Older cache rows and artifact roots remain readable. Refresh or
+unavailable. For cache and local artifact readback, the receipt must match
+the payload bytes. Older cache rows and artifact roots remain readable. Refresh or
 rebuild them to obtain receipts. Detached receipts document evidence and
 retention, while reproducible replay requires separately retained inputs and
 their versions.

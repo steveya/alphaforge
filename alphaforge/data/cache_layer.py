@@ -257,7 +257,7 @@ class CacheLayer:
                 dates = pd.to_datetime(insert_df[col], utc=True, format="mixed")
                 if dates.dt.nanosecond.fillna(0).ne(0).any():
                     raise ValueError(f"Cached {col} must be representable in microseconds")
-                insert_df[col] = dates.dt.tz_localize(None)
+                insert_df[col] = dates.dt.tz_localize(None).astype("datetime64[us]")
         keys = ["source", "dataset", "namespace", "series_key", "obs_date"]
         if is_pit:
             keys.append("asof_utc")
@@ -295,16 +295,18 @@ class CacheLayer:
 
         entity_keys_str = ",".join(all_keys)
 
-        # Upsert manifest
-        self._conn.execute(
-            f"DELETE FROM {_MANIFEST_TABLE} WHERE dataset = ? AND source = ? AND namespace = ?",
-            [dataset, source, self._namespace],
-        )
         self._conn.execute(
             f"""INSERT INTO {_MANIFEST_TABLE}
             (dataset, source, populated_at, row_count, entity_keys, min_obs_date, max_obs_date, namespace,
              entity_keys_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (dataset, source, namespace) DO UPDATE SET
+                populated_at = excluded.populated_at,
+                row_count = excluded.row_count,
+                entity_keys = excluded.entity_keys,
+                min_obs_date = excluded.min_obs_date,
+                max_obs_date = excluded.max_obs_date,
+                entity_keys_json = excluded.entity_keys_json""",
             [dataset, source, now, total_rows, entity_keys_str, all_min, all_max, self._namespace,
              json.dumps(all_keys)],
         )
@@ -419,7 +421,7 @@ class CacheLayer:
         start = start.floor("us") if start is not None else None
         end = end.ceil("us") if end is not None else None
         row = self._conn.execute(
-            f"""SELECT payload, populated_at, acquisition_manifest FROM {_FETCH_TABLE}
+            f"""SELECT payload, populated_at, acquisition_id, acquisition_manifest FROM {_FETCH_TABLE}
                 WHERE dataset = ? AND source = ? AND namespace = ? AND is_pit = ? AND variant = ?
                 AND series_key IS NOT DISTINCT FROM ?
                 AND ((range_start IS NULL AND ? IS NULL) OR range_start <= ?)
@@ -440,19 +442,23 @@ class CacheLayer:
                     StaleDataWarning,
                     stacklevel=2,
                 )
-        manifest = AcquisitionManifest.from_json(row[2]) if row[2] is not None else None
-        if manifest is not None and sha256(row[0]).hexdigest() != manifest.payload_sha256:
-            return None
+        manifest = None
+        if row[2] is not None or row[3] is not None:
+            manifest = _verified_receipt(row[0], row[2], row[3], source=source, dataset=query.table)
+            if manifest is None:
+                return None
         return pd.read_parquet(BytesIO(row[0])), cached_at, manifest
 
     def get_acquisition_manifest(self, acquisition_id: str) -> AcquisitionManifest | None:
         """Read a receipt for a retained acquisition in this namespace."""
         row = self._conn.execute(
-            f"""SELECT acquisition_manifest FROM {_FETCH_TABLE}
+            f"""SELECT payload, acquisition_manifest, source, dataset FROM {_FETCH_TABLE}
                 WHERE namespace = ? AND acquisition_id = ?""",
             [self._namespace, acquisition_id],
         ).fetchone()
-        return AcquisitionManifest.from_json(row[0]) if row and row[0] is not None else None
+        if row is None:
+            return None
+        return _verified_receipt(row[0], acquisition_id, row[1], source=row[2], dataset=row[3])
 
     # ------------------------------------------------------------------
     # Lookup
@@ -607,6 +613,23 @@ def _encode_fetch(df: pd.DataFrame) -> tuple[pd.DataFrame, bytes]:
     return frame, frame.to_parquet(index=False)
 
 
+def _verified_receipt(
+    payload: bytes, acquisition_id: str | None, serialized: str | None, *, source: str, dataset: str,
+) -> AcquisitionManifest | None:
+    if acquisition_id is None or serialized is None:
+        return None
+    try:
+        manifest = AcquisitionManifest.from_json(serialized)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    if (
+        manifest.acquisition_id != acquisition_id or manifest.source != source
+        or manifest.dataset != dataset or manifest.payload_sha256 != sha256(payload).hexdigest()
+    ):
+        return None
+    return manifest
+
+
 def record_adapter_acquisition(
     frame: pd.DataFrame,
     *,
@@ -630,7 +653,7 @@ def record_adapter_acquisition(
         frame,
         source=source,
         query=request,
-        configuration=configured_source_id(source, namespace),
+        configuration=configured_source_id(source, cache.namespace if cache is not None else namespace),
         acquired_at=acquired_at,
         payload_sha256=sha256(payload).hexdigest(),
         payload_kind="normalized_parquet",

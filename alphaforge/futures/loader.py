@@ -7,14 +7,13 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 
 import pandas as pd
 
 from ..data.acquisition import build_acquisition_manifest, configured_source_id
 from ..data.query import Query
-from ._publication import publish_parquet
+from ._publication import parquet_sha256, publish_parquet
 from ._text import read_bar_text
 from .adapter import (
     _DATASET_PATHS,
@@ -635,10 +634,8 @@ class FirstRateFuturesLoader:
             )
             manifests = {}
             for dataset, frame in dataset_frames.items():
-                digest = sha256()
                 with staged[paths[dataset]].open("rb") as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        digest.update(chunk)
+                    digest = parquet_sha256(handle)
                 spec = DATASET_SPECS[dataset]
                 manifests[dataset] = build_acquisition_manifest(
                     frame,
@@ -646,7 +643,7 @@ class FirstRateFuturesLoader:
                     query=Query(dataset, []),
                     configuration=configuration,
                     acquired_at=acquisition_time,
-                    payload_sha256=digest.hexdigest(),
+                    payload_sha256=digest,
                     payload_kind="published_parquet",
                     parser_version="first-rate-futures:1",
                     result_kind="observations",

@@ -105,8 +105,11 @@ def test_ezoic_region_identity_allows_only_exact_duplicates(conflicting: bool) -
 
 def test_ezoic_manifest_separates_http_acquisitions_from_equal_content(tmp_path, monkeypatch):
     url = "https://example.com/data.json?token=credential-secret"
-    client = CachedHttpClient(cache_dir=tmp_path, cache_partition="flat")
+    cache_dir = tmp_path / "not-created"
+    client = CachedHttpClient(cache_dir=cache_dir, cache_partition="flat")
     source = EzoicAdRevenueDailySource(http_client=client, data_url=url)
+    assert source.get_cached_manifest() is None
+    assert not cache_dir.exists()
     payload = b'[{"date":"2026-01-02","value":101}]'
     monkeypatch.setattr(client, "_download_with_retry", lambda *_args, **_kwargs: payload)
 

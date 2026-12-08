@@ -79,7 +79,6 @@ class CachedHttpClient:
         else:
             source_dir = self.cache_dir / source
         source_dir = source_dir / ".responses-v1"
-        source_dir.mkdir(parents=True, exist_ok=True)
         safe_name = artifact_name.replace(os.sep, "_")
         return source_dir / f"{cache_key}_{safe_name}"
 
@@ -183,6 +182,7 @@ class CachedHttpClient:
             "acquisition_id": response.acquisition_id,
         }
         # Readers see the old or new complete entry through a single file open.
+        path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
             try:

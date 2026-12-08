@@ -9,6 +9,7 @@ import shutil
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import BinaryIO
@@ -18,6 +19,14 @@ import pandas as pd
 _PENDING_NAME = ".first-rate.pending"
 _STAGE_NAME = re.compile(r"\.first-rate-[a-z0-9_]+")
 _ACQUISITION_PATH = Path("manifests/acquisitions.json")
+
+def parquet_sha256(handle: BinaryIO) -> str:
+    """Hash all bytes in the opened artifact, including its Parquet metadata."""
+    handle.seek(0)
+    digest = sha256()
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
 @contextmanager

@@ -85,6 +85,7 @@ class FREDSourceAdapter(SourceAdapterBase):
         contract.validate_query(query)
         resolved = resolve_fetch_policy(policy, max_staleness)
         entities = list(query.entities or [])
+        namespace = self._cache.namespace if self._cache is not None else self.cache_namespace
 
         asof_date = query.asof.date() if query.asof is not None else datetime.now(timezone.utc).date()
         snapshot_query = replace(query, asof=pd.Timestamp(asof_date))
@@ -103,7 +104,7 @@ class FREDSourceAdapter(SourceAdapterBase):
                     entity=series_id, start=query.start, end=query.end,
                     asof=snapshot_query.asof, cached_at=cached_at,
                     cache_variant=f"snapshot:{asof_date}",
-                    cache_namespace=self.cache_namespace, manifest=manifest,
+                    cache_namespace=namespace, manifest=manifest,
                 ))
                 continue
 
@@ -141,7 +142,7 @@ class FREDSourceAdapter(SourceAdapterBase):
             known_units = {getattr(obs, "units", None) for obs in observations}
             unit = next(iter(known_units)) if len(known_units) == 1 else None
             manifest = record_adapter_acquisition(
-                df, query=snapshot_query, source=self.source_name, namespace=self.cache_namespace,
+                df, query=snapshot_query, source=self.source_name, namespace=namespace,
                 contract=contract, parser_version=_PARSER_VERSION, acquired_at=acquired_at,
                 cache=self._cache, series_key=series_id, variant=f"snapshot:{asof_date}",
                 units=(("value", unit),) if unit else (),
@@ -149,7 +150,7 @@ class FREDSourceAdapter(SourceAdapterBase):
             acquisitions.append(AcquisitionMetadata(
                 entity=series_id, start=query.start, end=query.end,
                 asof=snapshot_query.asof, cache_variant=f"snapshot:{asof_date}",
-                cache_namespace=self.cache_namespace, manifest=manifest,
+                cache_namespace=namespace, manifest=manifest,
             ))
 
         if not frames:

@@ -3,12 +3,14 @@ from __future__ import annotations
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, current_thread
 
 import pandas as pd
 import pytest
 
+from alphaforge.data.query import Query
 from alphaforge.futures import (
     FirstRateFuturesConfig,
     FirstRateFuturesLoader,
@@ -208,11 +210,27 @@ def test_context_adapter_reads_manifest_and_fetches_data(tmp_path) -> None:
     assert result.acquisitions[0].manifest == manifest
     assert manifest.payload_kind == "published_parquet"
     assert manifest.observed_entities == ("ES",)
-    from hashlib import sha256
-
     assert manifest.payload_sha256 == sha256(
         (artifact_root / "continuous_eod_research/data.parquet").read_bytes()
     ).hexdigest()
+
+
+def test_futures_legacy_writer_cannot_attach_receipt_for_replaced_parquet(tmp_path):
+    source_dir, artifact_root = _make_roll_source_dir(tmp_path)
+    config = FirstRateFuturesConfig(source_dir, artifact_root)
+    artifacts = FirstRateFuturesLoader(config).ingest()
+    dataset = "futures.contract_5m_sparse"
+    adapter = FirstRateFuturesAdapter(artifact_root)
+    previous = adapter.get_acquisition_manifest(dataset)
+    assert previous is not None
+
+    # An older writer can replace the Parquet without knowing the receipt path.
+    path = artifacts.dataset_paths[dataset]
+    pd.read_parquet(path).assign(close=999).to_parquet(path, index=False)
+    result = adapter.fetch(Query(dataset, ["close"]))
+    assert set(result.data["close"]) == {999}
+    assert result.acquisitions[0].manifest is None
+    assert adapter.get_acquisition_manifest(dataset) is None
 
 
 def test_futures_adapter_contract_and_empty_projection(tmp_path):
@@ -549,17 +567,20 @@ def interrupt(path, destination):
         os._exit(47)
     if mode == 'recover' and parent == 'continuous_eod_research':
         os._exit(47)
+    if mode == 'publish_receipt' and Path(destination).name == 'acquisitions.json':
+        replace(path, destination)
+        os._exit(47)
     return replace(path, destination)
 
 Path.replace = interrupt
-if mode == 'publish':
+if mode in ('publish', 'publish_receipt'):
     FirstRateFuturesLoader(FirstRateFuturesConfig(source, root)).ingest()
 else:
     FirstRateFuturesAdapter(root).list_entities('futures.contract_5m_dense')
 """
 
 
-@pytest.mark.parametrize("recover_with", ["fetch", "catalog_after_another_crash", "writer"])
+@pytest.mark.parametrize("recover_with", ["fetch", "catalog_after_another_crash", "writer", "after_receipt"])
 def test_futures_restart_recovers_interrupted_publication(tmp_path, recover_with):
     source = tmp_path / "source"
     source.mkdir()
@@ -586,9 +607,13 @@ def test_futures_restart_recovers_interrupted_publication(tmp_path, recover_with
         assert result.returncode == 47, result.stderr.decode()
         assert pending.exists()
 
-    interrupt("publish")
+    interrupt("publish_receipt" if recover_with == "after_receipt" else "publish")
     assert pd.read_parquet(artifacts.dataset_paths[table]).close.tolist() == [20.0]
-    assert artifacts.manifest_path.read_bytes() == previous_files[artifacts.manifest_path.relative_to(root)]
+    if recover_with == "after_receipt":
+        receipt_path = Path("manifests/acquisitions.json")
+        assert (root / receipt_path).read_bytes() != previous_files[receipt_path]
+    else:
+        assert artifacts.manifest_path.read_bytes() == previous_files[artifacts.manifest_path.relative_to(root)]
 
     ctx = build_first_rate_futures_context(config)
     if recover_with == "catalog_after_another_crash":
