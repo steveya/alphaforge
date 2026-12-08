@@ -39,7 +39,7 @@ class IBGESidraDataSource(RegistryApiSourceBase):
             self.TABLE: single_value_schema(self.TABLE, native_freq="M")
         }
 
-    def _call(self, cfg: dict) -> list[dict]:
+    def _call(self, cfg: dict) -> tuple[list[dict], pd.Timestamp]:
         if "url" in cfg:
             url = str(cfg["url"])
         else:
@@ -52,7 +52,7 @@ class IBGESidraDataSource(RegistryApiSourceBase):
             path = f"/t/{table}/n{level}/{location}/v/{variable}/p/{period}"
             qs = urlencode(params, doseq=True)
             url = self._base_url + quote(path, safe="/,") + (f"?{qs}" if qs else "")
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=url,
             source="ibge_sidra",
             artifact_name=f"{cfg.get('table','sidra')}.json",
@@ -60,7 +60,7 @@ class IBGESidraDataSource(RegistryApiSourceBase):
         parsed = json.loads(payload.decode("utf-8", errors="ignore"))
         if not isinstance(parsed, list):
             raise ValueError("SIDRA response did not return a list of observations")
-        return parsed
+        return parsed, retrieved_at
 
     @staticmethod
     def _parse_period(value: str) -> pd.Timestamp | None:
@@ -81,8 +81,7 @@ class IBGESidraDataSource(RegistryApiSourceBase):
             q,
             error_message="IBGESidraDataSource requires q.entities registry keys",
         ):
-            data = self._call(cfg)
-            asof_utc = self._asof_utc(q)
+            data, asof_utc = self._call(cfg)
             for row in data:
                 period = row.get("D3C") or row.get("Mês (Código)")
                 value = row.get("V")

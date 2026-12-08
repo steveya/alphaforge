@@ -230,7 +230,7 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
 
     # ---- long-form conversion ------------------------------------------------
 
-    def _to_long(self, wide: pd.DataFrame) -> pd.DataFrame:
+    def _to_long(self, wide: pd.DataFrame, available_at: pd.Timestamp) -> pd.DataFrame:
         """Pivot wide (date × tenor) yield table to alphaforge long form."""
         records: list[dict] = []
         for dt in wide.index:
@@ -253,7 +253,7 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
         out = pd.DataFrame(records)
         if not out.empty:
             out["date"] = ensure_date_utc(out["date"])
-            out["asof_utc"] = self._now_utc()
+            out["asof_utc"] = available_at
         return out
 
     # ---- fetch ---------------------------------------------------------------
@@ -268,13 +268,13 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
         parsed_any = False
         for url in self._discover_csv_urls():
             try:
-                payload = self._http.get_bytes(
+                payload, available_at = self._get_response(
                     url=url,
                     source="mof_jgb",
                     artifact_name=Path(url).name or "jgb_yields.csv",
                 )
                 wide = self._parse_csv(payload)
-                long = self._to_long(wide)
+                long = self._to_long(wide, available_at)
                 parsed_any = True
                 if not long.empty:
                     frames.append(long)
@@ -287,12 +287,15 @@ class MOFJGBYieldCurveSource(PublicWebSourceBase):
                 raise RuntimeError(f"No MOF JGB yield CSV could be loaded (last attempt: {url})") from error
             return self._empty_frame(schema)
 
-        out = (
-            pd.concat(frames, ignore_index=True)
+        available = self._finalize(
+            pd.concat(frames, ignore_index=True), q=q, schema=schema, sort_by=[]
+        )
+        return (
+            available
             .drop_duplicates(subset=["date", "entity_id"])
             .sort_values("date", kind="stable")
+            .reset_index(drop=True)
         )
-        return self._finalize(out, q=q, schema=schema, sort_by=[])
 
     # ---- convenience ---------------------------------------------------------
 

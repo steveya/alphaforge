@@ -67,7 +67,7 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
                 "Eurex contract reference data requires a normalized JSON export. "
                 "Set EUREX_REFDATA_API_URL or pass api_url."
             )
-        payload = self._http.get_bytes(
+        payload, snapshot = self._get_response(
             url=self._api_url,
             source="eurex_refdata_contracts",
             artifact_name=Path(urlsplit(self._api_url).path).name or "refdata.json",
@@ -118,7 +118,6 @@ class EurexRefdataContractsSource(PublicWebSourceBase):
             src = first_existing(frame, col)
             out[col] = frame[src] if src else pd.NA
 
-        snapshot = self._asof_utc(q)
         out["date"] = snapshot.normalize()
         out["asof_utc"] = snapshot
 

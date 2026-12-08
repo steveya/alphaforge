@@ -117,10 +117,9 @@ class ANPFuelPricesDataSource(PublicWebSourceBase):
         schema = self._schema()
         rows = []
         for link in self._discover_links():
-            payload = self._http.get_bytes(
+            payload, available_at = self._get_response(
                 url=link, source="anp_fuel", artifact_name=Path(urlparse(link).path).name
             )
-            available_at = self._now_utc()
             for frame in self._read_payload(link, payload):
                 normalized = self._normalize_prices(frame, available_at)
                 if not normalized.empty:

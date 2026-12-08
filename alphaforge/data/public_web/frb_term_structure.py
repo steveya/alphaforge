@@ -68,15 +68,15 @@ class FRBTermStructureBenchmarkSource(PublicWebSourceBase):
             category = "forward_term_premium" if is_term_premium else "forward_rate"
         return category, maturity_years
 
-    def _load_raw(self) -> pd.DataFrame:
-        payload = self._http.get_bytes(
+    def _load_raw(self) -> tuple[pd.DataFrame, pd.Timestamp]:
+        payload, available_at = self._get_response(
             url=self._csv_url,
             source="frb_term_structure",
             artifact_name="feds200533.csv",
         )
-        return pd.read_csv(io.BytesIO(payload))
+        return pd.read_csv(io.BytesIO(payload)), available_at
 
-    def _to_long(self, raw: pd.DataFrame) -> pd.DataFrame:
+    def _to_long(self, raw: pd.DataFrame, available_at: pd.Timestamp) -> pd.DataFrame:
         if raw.empty:
             return self._empty_frame(self._schema())
 
@@ -107,13 +107,14 @@ class FRBTermStructureBenchmarkSource(PublicWebSourceBase):
             )
             for category, maturity in zip(long["category"], long["maturity_years"])
         ]
-        long["asof_utc"] = self._now_utc()
+        long["asof_utc"] = available_at
         return long.sort_values(["date", "mnemonic"]).reset_index(drop=True)
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
 
-        long = self._to_long(self._load_raw())
+        raw, available_at = self._load_raw()
+        long = self._to_long(raw, available_at)
         return self._finalize(long, q=q, schema=self._schema(), sort_by=["date", "mnemonic"])
 
     def fetch_wide(self, q: Query, *, category: str | None = None) -> pd.DataFrame:

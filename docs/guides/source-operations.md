@@ -3,6 +3,20 @@
 This guide covers the shared operational surfaces for source health monitoring
 and recurring archive-backed ingestion.
 
+## Public-web HTTP cache
+
+`CachedHttpClient.get_bytes(...)` returns the response bytes.
+`get_response(...)` also returns the original UTC retrieval timestamp, the
+payload SHA-256 digest, and an acquisition ID. The built-in HTTP cache stores
+the bytes and their receipt in one file and validates the digest on reads.
+Forced refresh produces a new acquisition even when the bytes match.
+
+The default monthly cache starts a new partition when a request is made in
+the next UTC month. A missing or invalid entry requires a new acquisition.
+Entries written before receipts, including the separate timestamp sidecars,
+are reacquired on first use because they lack a verified link between the
+payload and its timestamp.
+
 ## Release-aware health reports
 
 Use `SourceHealthPolicy` and `assess_source_health(...)` when you need a

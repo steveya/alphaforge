@@ -112,6 +112,31 @@ def test_release_calendar_keeps_utc_when_some_dates_are_unavailable() -> None:
     assert set(historical["survey_period"]) == {"2020Q2"}
 
 
+def test_spf_uses_the_workbook_clock_when_release_evidence_is_missing() -> None:
+    workbook_acquired_at = pd.Timestamp("2026-12-07T09:00:00Z")
+    calendar_acquired_at = pd.Timestamp("2026-12-07T10:00:00Z")
+    clock = workbook_acquired_at
+    workbook = _sample_workbook_bytes()
+
+    class TimedClient:
+        def get_bytes(self, *, artifact_name, **kwargs):
+            nonlocal clock
+            if artifact_name == "meanlevel.xlsx":
+                clock = workbook_acquired_at
+                return workbook
+            clock = calendar_acquired_at
+            return b"2020 Q2        5/12/20        5/15/20\r\n"
+
+    source = PhiladelphiaSPFMeanLevelSource(http_client=TimedClient())
+    source._now_fn = lambda: clock
+    result = source.fetch(Query(source.TABLE, ["survey_period"], asof=workbook_acquired_at))
+
+    assert set(result["survey_period"]) == {"2020Q1", "2020Q2"}
+    availability = result.groupby("survey_period")["asof_utc"].first()
+    assert availability["2020Q1"] == workbook_acquired_at
+    assert availability["2020Q2"] == pd.Timestamp("2020-05-16T04:00:00Z")
+
+
 def test_spf_calendar_resolves_short_year_from_survey_and_ignores_nonperiod_rows() -> None:
     workbook = _sample_workbook_bytes(pd.DataFrame({
         "YEAR": [1968, None, 1969],

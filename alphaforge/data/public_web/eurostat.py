@@ -58,12 +58,12 @@ class EurostatDataSource(RegistryApiSourceBase):
         except Exception:
             return None
 
-    def _call(self, cfg: dict) -> pd.DataFrame:
+    def _call(self, cfg: dict) -> tuple[pd.DataFrame, pd.Timestamp]:
         dataset = str(cfg.get("dataset"))
         filters = dict(cfg.get("filters", {}))
         params = {**filters}
         url = f"{self._base_url}/{dataset}?{urlencode(params, doseq=True)}"
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=url, source="eurostat", artifact_name=f"{dataset}.json"
         )
         text = payload.decode("utf-8-sig")
@@ -71,12 +71,12 @@ class EurostatDataSource(RegistryApiSourceBase):
             parsed = json.loads(text)
         except json.JSONDecodeError:
             if not text.strip():
-                return pd.DataFrame()
+                return pd.DataFrame(), retrieved_at
             frame = pd.read_csv(io.StringIO(text))
             frame.columns = [str(c).lower() for c in frame.columns]
-            return frame
+            return frame, retrieved_at
 
-        return self._json_stat_frame(parsed)
+        return self._json_stat_frame(parsed), retrieved_at
 
     @staticmethod
     def _json_stat_frame(payload: dict) -> pd.DataFrame:
@@ -120,8 +120,7 @@ class EurostatDataSource(RegistryApiSourceBase):
             q,
             error_message="EurostatDataSource requires q.entities registry keys",
         ):
-            df = self._call(cfg)
-            asof_utc = self._asof_utc(q)
+            df, asof_utc = self._call(cfg)
             period_col = (
                 "period"
                 if "period" in df.columns

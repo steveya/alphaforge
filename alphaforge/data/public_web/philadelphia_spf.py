@@ -78,13 +78,13 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
             )
         }
 
-    def _load_workbook(self) -> dict[str, pd.DataFrame]:
-        payload = self._http.get_bytes(
+    def _load_workbook(self) -> tuple[dict[str, pd.DataFrame], pd.Timestamp]:
+        payload, retrieved_at = self._get_response(
             url=self._workbook_url,
             source="philadelphia_spf",
             artifact_name="meanlevel.xlsx",
         )
-        return pd.read_excel(io.BytesIO(payload), sheet_name=None)
+        return pd.read_excel(io.BytesIO(payload), sheet_name=None), retrieved_at
 
     def _load_release_calendar(self) -> pd.DataFrame:
         payload = self._http.get_bytes(
@@ -206,7 +206,7 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
         return melted.reset_index(drop=True)
 
     def _to_long(self) -> pd.DataFrame:
-        workbook = self._load_workbook()
+        workbook, retrieved_at = self._load_workbook()
         release_calendar = self._load_release_calendar()
         frames = [self._flatten_sheet(sheet_name, frame) for sheet_name, frame in workbook.items()]
         frames = [frame for frame in frames if not frame.empty]
@@ -229,7 +229,7 @@ class PhiladelphiaSPFMeanLevelSource(PublicWebSourceBase):
 
         long["asof_utc"] = available_after_release_date(
             long["release_date"], timezone="America/New_York"
-        ).fillna(self._now_utc())
+        ).fillna(retrieved_at)
         return long.sort_values(["date", "sheet_name", "series_name"]).reset_index(drop=True)
 
     def fetch(self, q: Query) -> pd.DataFrame:

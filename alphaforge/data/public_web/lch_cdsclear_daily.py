@@ -48,14 +48,13 @@ class LCHCDSClearDailySource(TabularDocumentSourceBase):
         self._require_table(q)
         schema = self._schema()
 
-        tables = self._read_html_tables(
+        tables, asof_utc = self._read_html_tables(
             url=self._volumes_url,
             source="lch_cdsclear_daily",
             artifact_name=Path(self._volumes_url.split("?")[0]).name or "volumes.html",
         )
 
         rows: list[pd.DataFrame] = []
-        asof_utc = self._asof_utc(q)
         value_columns = ("value", "volume", "notional", "trades")
         for table in candidate_tables(tables, any_of=value_columns):
             value_column = first_existing(table, *value_columns) or "value"

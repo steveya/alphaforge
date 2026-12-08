@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from alphaforge.data.public_web.cftc_swaps_weekly import CFTCWeeklySwapsSource
+from alphaforge.data.public_web.http import CachedHttpClient
 from alphaforge.data.query import Query
 
 
@@ -169,6 +170,26 @@ def test_cftc_swaps_distinguishes_a_release_date_from_an_explicit_midnight() -> 
     assert after_release_day["asof_utc"].tolist() == list(pd.to_datetime([
         "2026-01-07T00:00:00Z", "2026-01-08T05:00:00Z",
     ]))
+
+
+def test_cftc_swaps_preserves_report_acquisition_time_and_release_precedence(tmp_path) -> None:
+    report = tmp_path / "report.csv"
+    report.write_text(
+        "week_ending,release_time_utc,value\n"
+        "2026-01-02,2026-01-07T18:00:00Z,1\n"
+        "2026-01-09,,2\n",
+        encoding="utf-8",
+    )
+    client = CachedHttpClient(cache_dir=tmp_path / "cache", cache_partition="flat")
+    source = CFTCWeeklySwapsSource(http_client=client, file_urls=[report.as_uri()])
+    first = source.fetch(Query(source.TABLE, []))
+    acquired_at = first["asof_utc"].iloc[1]
+    report.unlink()
+    source._now_fn = lambda: acquired_at + pd.Timedelta(hours=1)
+
+    cached = source.fetch(Query(source.TABLE, [], asof=acquired_at))
+    pd.testing.assert_frame_equal(cached, first)
+    assert cached["asof_utc"].iloc[0] == pd.Timestamp("2026-01-07T18:00:00Z")
 
 
 def test_cftc_swaps_archive_page_without_tabular_exports_fails_explicitly() -> None:

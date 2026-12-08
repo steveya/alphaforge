@@ -31,23 +31,23 @@ class BCBSGSDataSource(PublicWebSourceBase):
     def schemas(self):
         return {self.TABLE: single_value_schema(self.TABLE)}
 
-    def _call(self, code: str, q: Query) -> pd.DataFrame:
+    def _call(self, code: str, q: Query) -> tuple[pd.DataFrame, pd.Timestamp]:
         params = {"formato": "csv"}
         if q.start is not None:
             params["dataInicial"] = q.start.strftime("%d/%m/%Y")
         if q.end is not None:
             params["dataFinal"] = q.end.strftime("%d/%m/%Y")
         url = f"{self._base_url}.{code}/dados?{urlencode(params)}"
-        payload = self._http.get_bytes(
+        payload, retrieved_at = self._get_response(
             url=url, source="bcb_sgs", artifact_name=f"{code}.csv"
         )
         text = payload.decode("utf-8-sig")
         if not text.strip():
-            return pd.DataFrame()
+            return pd.DataFrame(), retrieved_at
         separator = ";" if ";" in text.splitlines()[0] else ","
         frame = pd.read_csv(io.StringIO(text), sep=separator)
         frame.columns = [str(c).lower() for c in frame.columns]
-        return frame
+        return frame, retrieved_at
 
     def fetch(self, q: Query) -> pd.DataFrame:
         self._require_table(q)
@@ -59,8 +59,7 @@ class BCBSGSDataSource(PublicWebSourceBase):
 
         rows = []
         for code in codes:
-            df = self._call(code, q)
-            asof_utc = self._asof_utc(q)
+            df, asof_utc = self._call(code, q)
             if "data" not in df.columns or "valor" not in df.columns:
                 continue
             dates = pd.to_datetime(

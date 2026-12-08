@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import datetime, timezone
 from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler
 from zipfile import ZipFile
@@ -250,8 +255,11 @@ def test_http_extends_query_and_isolates_request_body_and_headers(tmp_path, monk
     assert client.get_bytes(**args, data=b"one", headers={"username": "bob"}) == b"4"
     assert client.get_bytes(**args, data=b"one", headers={"username": "alice"}) == b"2"
     assert requests[1].get_method() == "POST"
-    for path in (tmp_path / "example").glob("*.json.json"):
-        assert "alice" not in path.read_text() and "bob" not in path.read_text()
+    entries = [path for path in (tmp_path / "example").rglob("*") if path.is_file()]
+    assert len(entries) == 4
+    for path in entries:
+        with path.open("rb") as handle:
+            assert set(json.loads(handle.readline())) == {"retrieved_at", "sha256", "acquisition_id"}
 
 
 def test_http_does_not_forward_credentials_on_redirect(tmp_path, monkeypatch):
@@ -276,6 +284,127 @@ def test_http_does_not_forward_credentials_on_redirect(tmp_path, monkeypatch):
         data=b"table=sample",
         headers={"username": "test-user", "password": "test-password", "Accept": "text/csv"},
     ) == b"response"
+
+
+def test_http_receipt_survives_cache_reuse_and_identical_refresh(tmp_path, monkeypatch):
+    from alphaforge.data.public_web import http
+
+    now = datetime(2025, 1, 31, 23, 59, tzinfo=timezone.utc)
+    first_completion = datetime(2025, 1, 31, 23, 59, 10, tzinfo=timezone.utc)
+    bucket = 1
+    calls = []
+    monkeypatch.setattr(http, "time", SimpleNamespace(
+        time=lambda: now.timestamp(),
+        gmtime=lambda: SimpleNamespace(tm_year=2025, tm_mon=bucket),
+    ))
+
+    def download(request, timeout):
+        nonlocal now
+        calls.append(request)
+        if len(calls) == 1:
+            now = first_completion
+        return BytesIO(b"same bytes")
+
+    monkeypatch.setattr(http, "urlopen", download)
+    args = {"url": "https://example.org/export", "source": "example", "artifact_name": "data.csv"}
+    client = CachedHttpClient(cache_dir=tmp_path)
+    first = client.get_response(**args)
+    assert first.retrieved_at == first_completion
+    assert first.sha256 == hashlib.sha256(b"same bytes").hexdigest()
+
+    # A different reader and process clock should observe the same acquisition.
+    now = datetime(2025, 2, 1, tzinfo=timezone.utc)
+    reader = CachedHttpClient(cache_dir=tmp_path)
+    assert reader.get_response(**args) == first
+    assert reader.get_bytes(**args) == b"same bytes"
+    assert len(calls) == 1
+
+    refreshed = reader.get_response(**args, force=True)
+    assert refreshed.retrieved_at == now
+    assert refreshed.acquisition_id != first.acquisition_id
+    assert refreshed.sha256 == first.sha256
+    assert reader.get_response(**args) == refreshed
+
+    bucket = 2
+    rollover = reader.get_response(**args)
+    assert rollover.acquisition_id not in {first.acquisition_id, refreshed.acquisition_id}
+    assert rollover.retrieved_at == now
+    assert len(calls) == 3
+
+
+def test_http_cache_keeps_previous_receipt_during_interrupted_refresh(tmp_path, monkeypatch):
+    from alphaforge.data.public_web import http
+
+    responses = iter([b"old", b"new", b"new"])
+    monkeypatch.setattr(http, "urlopen", lambda request, timeout: BytesIO(next(responses)))
+    args = {"url": "https://example.org/export", "source": "example", "artifact_name": "data.csv"}
+    writer = CachedHttpClient(cache_dir=tmp_path, cache_partition="static")
+    reader = CachedHttpClient(cache_dir=tmp_path, cache_partition="static")
+    first = writer.get_response(**args)
+    replace_file = Path.replace
+    interrupted = True
+
+    def replace_response(path, destination):
+        assert reader.get_response(**args) == first
+        if interrupted:
+            raise OSError("interrupted publication")
+        return replace_file(path, destination)
+
+    monkeypatch.setattr(Path, "replace", replace_response)
+    with pytest.raises(OSError, match="interrupted publication"):
+        writer.get_response(**args, force=True)
+    assert reader.get_response(**args) == first
+    assert len([path for path in tmp_path.rglob("*") if path.is_file()]) == 1
+
+    interrupted = False
+    fresh = writer.get_response(**args, force=True)
+    assert fresh.payload == b"new"
+    assert fresh.sha256 != first.sha256
+    assert reader.get_response(**args) == fresh
+
+
+def test_http_does_not_trust_legacy_or_corrupt_acquisition_metadata(tmp_path, monkeypatch):
+    from alphaforge.data.public_web import http
+
+    url = "https://example.org/export"
+    request_hash = hashlib.sha256(f"{url}?".encode()).hexdigest()[:12]
+    old_path = tmp_path / "example" / f"{request_hash}_data.csv"
+    old_path.parent.mkdir()
+    old_path.write_bytes(b"legacy")
+    old_path.with_suffix(".csv.json").write_text(json.dumps({"cached_at_epoch": 100}))
+
+    responses = iter([b"current", b"replacement"])
+    monkeypatch.setattr(http, "urlopen", lambda request, timeout: BytesIO(next(responses)))
+    args = {"url": url, "source": "example", "artifact_name": "data.csv"}
+    client = CachedHttpClient(cache_dir=tmp_path, cache_partition="static")
+    first = client.get_response(**args)
+    assert first.payload == b"current"
+    assert first.retrieved_at.timestamp() > 100
+
+    entry = client._cache_path(**args)
+    entry.write_bytes(entry.read_bytes() + b"corrupt")
+    recovered = client.get_response(**args)
+    assert recovered.payload == b"replacement"
+    assert recovered.acquisition_id != first.acquisition_id
+    assert old_path.read_bytes() == b"legacy"
+
+
+def test_public_web_get_response_preserves_custom_bytes_reader(monkeypatch):
+    class LegacyClient(CachedHttpClient):
+        def get_bytes(self, **kwargs):
+            return b"custom response"
+
+    from alphaforge.data.public_web import http
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("The overridden client must perform the read")
+
+    monkeypatch.setattr(http, "urlopen", unexpected_request)
+    now = pd.Timestamp("2025-01-03T14:00Z")
+    source = _DummySource(http_client=LegacyClient(), now_fn=lambda: now)
+    assert source._get_response(
+        url="https://example.org/export", source="example", artifact_name="data.csv",
+    ) == (b"custom response", now)
 
 
 def test_xlsx_sheet_selection_accepts_generators():
