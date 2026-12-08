@@ -71,12 +71,22 @@ class PITSelectionRequest:
 
 
 @dataclass(frozen=True)
+class RecordedStoreVersion:
+    """Identify one accepted commit and its position within a store lineage."""
+
+    lineage_id: str
+    version_id: str
+    sequence: int
+
+
+@dataclass(frozen=True)
 class PITSelectionResult:
     """Long selected rows, one summary per request, and optional verified pin."""
 
     rows: pd.DataFrame
     requests: pd.DataFrame
     pit_pin: str | None = None
+    recorded_version: RecordedStoreVersion | None = None
 
 
 def snapshot_bounds_from_spec(spec: SnapshotSeriesSpec) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:

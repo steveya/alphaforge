@@ -61,7 +61,13 @@ from .futures import (
     build_first_rate_futures_context,
     load_first_rate_futures_metadata,
 )
-from .pit._selection import PITCutoff, PITObservationBounds, PITSelectionRequest, PITSelectionResult
+from .pit._selection import (
+    PITCutoff,
+    PITObservationBounds,
+    PITSelectionRequest,
+    PITSelectionResult,
+    RecordedStoreVersion,
+)
 from .pit.accessor import PITAccessor
 from .pit.alignment import align_pit_snapshot
 from .pit.contract import PIT_CONTRACT_VERSION, PITContractVersion, get_pit_contract_version
@@ -126,6 +132,7 @@ from .pit.validation import PITValidationReport, validate_pit_observations
 from .registry import EntityEntry, EntityRegistry
 from .store.cache import MaterializationPolicy
 from .store.duckdb_parquet import DuckDBParquetStore
+from .store.recorded import PITRecordedHistory
 from .time.align import AlignedPanel, AlignSpec, AvailabilityState, align_panel
 from .time.calendar import TradingCalendar
 from .time.grids import EventGrid, Grid, NativeGrid, SessionGrid
@@ -300,6 +307,8 @@ __all__ = [
     "snapshot_requests",
     "observation_history_requests",
     "maturity_requests",
+    "RecordedStoreVersion",
+    "PITRecordedHistory",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",

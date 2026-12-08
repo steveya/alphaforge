@@ -1,4 +1,10 @@
-from ._selection import PITCutoff, PITObservationBounds, PITSelectionRequest, PITSelectionResult
+from ._selection import (
+    PITCutoff,
+    PITObservationBounds,
+    PITSelectionRequest,
+    PITSelectionResult,
+    RecordedStoreVersion,
+)
 from .accessor import PITAccessor, ensure_pit_table
 from .adapters import PITAdapter
 from .alignment import align_pit_snapshot
@@ -177,6 +183,7 @@ __all__ = [
     "snapshot_requests",
     "observation_history_requests",
     "maturity_requests",
+    "RecordedStoreVersion",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",

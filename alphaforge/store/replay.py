@@ -21,7 +21,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ..features.realization import FitState
-from ..pit._selection import PITSelectionRequest, PITSelectionResult
+from ..pit._selection import (
+    PITSelectionRequest,
+    PITSelectionResult,
+    RecordedStoreVersion,
+    ResolvedSelection,
+)
 from ..pit._selection_sql import committed_pit_reader, duckdb_timestamp, read_selection_batch
 from ..pit.accessor import _PIT_TABLE, PITAccessor
 
@@ -193,6 +198,35 @@ def _fresh_pit(rows: pa.Table, *, bounds: PITReplayBounds | None = None) -> Iter
         yield pit
 
 
+def _capture_rows(pit: PITAccessor, bounds: PITReplayBounds) -> pa.Table:
+    with committed_pit_reader(pit.conn) as reader:
+        return reader.sql(
+            f"SELECT {_PIT_COLUMNS} FROM {_PIT_TABLE} WHERE {_PIT_BOUNDS}"
+            " ORDER BY series_key, obs_date, asof_utc",
+            params=bounds._sql_parameters(),
+        ).arrow().read_all().cast(_PIT_SCHEMA)
+
+
+def _select_frozen_rows(
+    rows: pa.Table,
+    bounds: PITReplayBounds,
+    resolved: Sequence[ResolvedSelection],
+    *,
+    pin: str | None = None,
+    recorded_version: RecordedStoreVersion | None = None,
+) -> PITSelectionResult:
+    for item in resolved:
+        request = item.request
+        requested = PITReplayBounds(
+            (request.series.series_key,), item.bounds.start, item.bounds.end, request.cutoff.at,
+        )
+        if not bounds._contains(requested):
+            scope = "pin coverage" if pin is not None else "recorded version scope"
+            raise ReplayError(f"PIT selection request {request.request_id!r} exceeds {scope}")
+    with _fresh_pit(rows) as pit:
+        return read_selection_batch(pit.conn, resolved, pin=pin, recorded_version=recorded_version)
+
+
 def _build_output(
     rows: pa.Table, bounds: PITReplayBounds, spec: ReplaySpec, recipe: ReplayRecipe, state: FitState,
 ) -> tuple[pd.DataFrame, pa.Table]:
@@ -279,12 +313,7 @@ class DatasetReplayStore:
 
     def capture_pit(self, pit: PITAccessor, bounds: PITReplayBounds) -> str:
         """Freeze one committed, bounded row state with its original PIT lineage."""
-        with committed_pit_reader(pit.conn) as reader:
-            rows = reader.sql(
-                f"SELECT {_PIT_COLUMNS} FROM {_PIT_TABLE} WHERE {_PIT_BOUNDS}"
-                " ORDER BY series_key, obs_date, asof_utc",
-                params=bounds._sql_parameters(),
-            ).arrow().read_all().cast(_PIT_SCHEMA)
+        rows = _capture_rows(pit, bounds)
         return self._publish(_json_bytes({
             "kind": "pit", "manifest_version": 1, "capture_id": uuid4().hex,
             "bounds": bounds._json(), "row_count": len(rows), "rows": self._publish_rows(rows),
@@ -309,15 +338,7 @@ class DatasetReplayStore:
         """Select within one verified frozen PIT scope and return its identity."""
         resolved = PITAccessor._resolve_selection_requests(requests)
         bounds, rows = self._read_pit(pin)
-        for item in resolved:
-            request = item.request
-            requested = PITReplayBounds(
-                (request.series.series_key,), item.bounds.start, item.bounds.end, request.cutoff.at,
-            )
-            if not bounds._contains(requested):
-                raise ReplayError(f"PIT selection request {request.request_id!r} exceeds pin coverage")
-        with _fresh_pit(rows) as pit:
-            return read_selection_batch(pit.conn, resolved, pin=pin)
+        return _select_frozen_rows(rows, bounds, resolved, pin=pin)
 
     @staticmethod
     def _check_scope(bounds: PITReplayBounds, spec: ReplaySpec) -> None:

@@ -10,7 +10,7 @@ from typing import Sequence
 import duckdb
 import pandas as pd
 
-from ._selection import PITSelectionResult, ResolvedSelection
+from ._selection import PITSelectionResult, RecordedStoreVersion, ResolvedSelection
 from .exceptions import PITContractError
 
 _REQUEST_UTC = "datetime64[ns, UTC]"
@@ -147,9 +147,10 @@ def read_selection_batch(
     items: Sequence[ResolvedSelection],
     *,
     pin: str | None = None,
+    recorded_version: RecordedStoreVersion | None = None,
 ) -> PITSelectionResult:
     if not items:
-        return PITSelectionResult(_empty(_ROW_SCHEMA), _empty(_REQUEST_SCHEMA), pin)
+        return PITSelectionResult(_empty(_ROW_SCHEMA), _empty(_REQUEST_SCHEMA), pin, recorded_version)
 
     parameters = _request_parameters(items)
     with committed_pit_reader(connection) as reader:
@@ -159,6 +160,9 @@ def read_selection_batch(
     candidates = result.drop_duplicates("ordinal")["candidate"].reset_index(drop=True)
     chosen = result.loc[result["source_obs_date"].notna()].reset_index(drop=True)
     counts = chosen.groupby("ordinal").size().reindex(range(len(items)), fill_value=0)
+    coverage = "recorded_scope" if recorded_version is not None else "unknown"
+    if pin is not None:
+        coverage = "pinned_scope"
     requests = pd.DataFrame({
         "request_id": [item.request.request_id for item in items],
         "series_key": [item.request.series.series_key for item in items],
@@ -169,7 +173,7 @@ def read_selection_batch(
         "candidate_observation": pd.to_datetime(candidates.where(parameters["newest_only"]), utc=True),
         "row_count": counts,
         "outcome": "no_match",
-        "coverage": "pinned_scope" if pin is not None else "unknown",
+        "coverage": coverage,
     })
     exact = requests["start_obs"] == requests["end_obs"]
     rank_missing = (parameters["mode"] == "rank") & (exact | parameters["newest_only"]) & candidates.notna()
@@ -184,4 +188,4 @@ def read_selection_batch(
     for name in ("source_obs_date", "source_asof_utc", "release_time_utc", "ingested_utc"):
         rows[name] = pd.to_datetime(rows[name], utc=True)
     rows = rows.astype({name: dtype for name, dtype in _ROW_SCHEMA.items() if name != "cutoff"})
-    return PITSelectionResult(rows, requests, pin)
+    return PITSelectionResult(rows, requests, pin, recorded_version)

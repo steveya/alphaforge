@@ -43,6 +43,18 @@ def ingest_fetch_result(
     Returns the number of rows submitted to the idempotent PIT upsert. No source
     fetch or cache mutation occurs, and the input frame is not modified.
     """
+    frame = _prepare_fetch_result(result, series_key_map=series_key_map, date_availability=date_availability)
+    if not frame.empty:
+        pit.upsert_pit_observations(frame, strict=True)
+    return len(frame)
+
+
+def _prepare_fetch_result(
+    result: FetchResult,
+    *,
+    series_key_map: Mapping[str, str] | None = None,
+    date_availability: Literal["reject", "next_day"] = "reject",
+) -> pd.DataFrame:
     if (result.result_kind != "revisions" or result.availability_basis != "release"
             or not result.is_pit):
         raise PITContractError("Durable ingestion requires release-backed revisions, not snapshots or unknown results.")
@@ -65,7 +77,7 @@ def ingest_fetch_result(
     if missing:
         raise PITContractError(f"Ingestion is missing required columns: {sorted(missing)}")
     if frame.empty:
-        return 0
+        return frame
     if not frame["series_key"].map(lambda key: isinstance(key, str) and bool(key.strip())).all():
         raise PITContractError("Ingestion requires nonempty string series keys.")
     original_keys = frame["series_key"].copy()
@@ -138,6 +150,4 @@ def ingest_fetch_result(
         }
         lineage.append(json.dumps(payload, sort_keys=True))
     frame["meta_json"] = lineage
-    # One strict upsert validates the entire frame before any persistent write.
-    pit.upsert_pit_observations(frame, strict=True)
-    return len(frame)
+    return frame

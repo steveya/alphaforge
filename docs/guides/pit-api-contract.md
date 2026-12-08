@@ -479,6 +479,14 @@ the first recorded release. For a Currency Factors signal, use direct
 age-bounded window. Record the signal cutoff and the formation timestamp
 separately. The earlier signal cutoff governs score eligibility.
 
+### Select an exact committed version
+
+`PITRecordedHistory.select_slices(version_id, requests)` applies the same
+request contract inside a verified committed version. The returned
+`recorded_version` has the lineage ID, exact version ID, and commit
+sequence. Its request coverage is `recorded_scope`. See the
+[recorded history contract](pit-version-identity.md#exact-committed-history).
+
 ## PIT contract versioning
 
 Use `alphaforge.__version__` to record the installed `steveya-alphaforge`
