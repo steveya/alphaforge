@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added reader-observed UTC cutoff selection for bounded recorded PIT history. Unverified cutoffs return unknown.
 - Added exact committed-version selection for a bounded local PIT lineage with verified replay baselines.
 
 - Added request constructors for fixed-window snapshots, exact-observation histories, and elapsed maturity grids.

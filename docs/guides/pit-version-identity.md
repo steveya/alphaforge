@@ -188,8 +188,45 @@ results. A clean reader needs the retained lineage database and the
 request, even after the source or original archive becomes unavailable.
 Use one writer per lineage. Readers on separate connections in the same
 process see committed snapshots. Use a closed copy of the database for
-offline replay. The commit sequence gives recorded ordering. Selection
-by wall-clock time requires separate evidence of reader visibility.
+offline replay. The commit sequence gives recorded ordering.
+
+## Reader-observed UTC cutoffs
+
+`PITRecordedHistory.observe_visibility()` opens a fresh DuckDB connection,
+verifies the committed head in a read transaction, and records the UTC
+clock readings before and after the probe. Its receipt retains the exact
+version, reader session, clock bounds, and evidence policy. Recording the
+receipt is a separate transaction after the successful probe.
+
+`resolve_visibility(cutoff)` returns a `PITVisibilityResolution` when two
+observations from one recorder session agree on the head. The earlier probe
+must have finished at or before the cutoff. The later probe must have
+started at or after it. A committed head only advances, so the same head on
+both sides proves the version at the cutoff. The result contains both
+receipts and the verified version. Provider release cutoffs in
+`PITSelectionRequest` still govern row eligibility within that version.
+
+```python
+resolution = history.resolve_visibility(cutoff)
+if resolution is not None:
+    selected = history.select_slices(resolution.version.version_id, requests)
+```
+
+Use one open `PITRecordedHistory` instance to collect each series of probes.
+The policy assumes a stable local system UTC clock throughout each session
+and a continuously retained append-only lineage. A detected clock reversal
+starts a new session.
+A clock-fault receipt invalidates its reader session and marks the repeated
+UTC interval unknown across sessions, up through the latest clock sample
+already recorded on the lineage. The detecting recorder blocks its own
+lookups and retries a pending fault before another probe. Independent readers
+see the invalidation when the receipt commits.
+A cutoff before the first proven interval, after the last proof, between
+different heads, or across a recorder restart without a same-session bracket
+returns `None` for unknown. Acquisition timestamps and writer acknowledgments
+provide no reader observations. An interrupted write or retry creates no
+visibility receipt. A clean reader from a closed database copy verifies the
+persisted evidence and the version chain.
 
 ## Golden scenarios
 
