@@ -12,6 +12,13 @@ This guide tracks PIT contract versions and required migration actions for break
 
 ## Entries
 
+### Reader-observed UTC cutoffs
+
+Existing version IDs and exact reads work with histories created before
+visibility capture. Collect fresh observations on the existing lineage to
+resolve wall-clock cutoffs. Historical gaps have no inferred visibility.
+See [reader-observed UTC cutoffs](pit-version-identity.md#reader-observed-utc-cutoffs).
+
 ### Bounded recorded history
 
 Start each lineage from a verified bounded PIT replay pin. Adoption

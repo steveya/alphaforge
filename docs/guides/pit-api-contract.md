@@ -487,6 +487,11 @@ request contract inside a verified committed version. The returned
 sequence. Its request coverage is `recorded_scope`. See the
 [recorded history contract](pit-version-identity.md#exact-committed-history).
 
+For a wall-clock cutoff, use `PITRecordedHistory.resolve_visibility(cutoff)`
+to resolve the version from independent local reader observations. Then pass
+the exact version ID to `select_slices`. The resolver returns `None` outside
+verified intervals. See [reader-observed UTC cutoffs](pit-version-identity.md#reader-observed-utc-cutoffs).
+
 ## PIT contract versioning
 
 Use `alphaforge.__version__` to record the installed `steveya-alphaforge`

@@ -130,6 +130,7 @@ from .pit.tasks import (
 from .pit.transforms import PITTransformResult, PITTransformSpec
 from .pit.validation import PITValidationReport, validate_pit_observations
 from .registry import EntityEntry, EntityRegistry
+from .store._visibility import PITVisibilityObservation, PITVisibilityResolution
 from .store.cache import MaterializationPolicy
 from .store.duckdb_parquet import DuckDBParquetStore
 from .store.recorded import PITRecordedHistory
@@ -309,6 +310,8 @@ __all__ = [
     "maturity_requests",
     "RecordedStoreVersion",
     "PITRecordedHistory",
+    "PITVisibilityObservation",
+    "PITVisibilityResolution",
     "align_pit_snapshot",
     "forward_fill_with_staleness",
     "yoy",

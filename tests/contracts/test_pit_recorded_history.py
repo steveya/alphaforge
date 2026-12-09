@@ -18,6 +18,7 @@ from alphaforge import (
 from alphaforge.data.acquisition import build_acquisition_manifest
 from alphaforge.data.query import Query
 from alphaforge.data.types import AcquisitionMetadata, FetchResult
+from alphaforge.store import recorded
 from alphaforge.store.replay import DatasetReplayStore, PITReplayBounds, ReplayError
 
 OBS = pd.Timestamp("2025-01-01", tz="UTC")
@@ -60,6 +61,116 @@ def _request(cutoff=RELEASE):
         request_id="cell", series=SnapshotSeriesSpec("series"), cutoff=PITCutoff(cutoff),
         observation_bounds=PITObservationBounds(OBS, OBS),
     )
+
+
+def _probe_at(history, monkeypatch, start, end):
+    times = iter((start.value, end.value))
+    monkeypatch.setattr(recorded, "time_ns", lambda: next(times))
+    return history.observe_visibility()
+
+
+def test_wall_clock_requires_reader_brackets_and_replays_from_a_copy(tmp_path, monkeypatch):
+    history, baseline = _baseline(tmp_path, _acquired())
+    tick = pd.Timedelta(nanoseconds=1)
+    clock = pd.Timestamp("2025-01-12 12:00", tz="UTC")
+    first = _probe_at(history, monkeypatch, clock, clock + tick)
+    assert history.resolve_visibility(first.finished_at) is None
+    second = _probe_at(history, monkeypatch, clock + 5 * tick, clock + 6 * tick)
+
+    corrected = history.apply(_acquired(105.0), previous_version=baseline.version_id)
+    third = _probe_at(history, monkeypatch, clock + 10 * tick, clock + 11 * tick)
+    fourth = _probe_at(history, monkeypatch, clock + 20 * tick, clock + 21 * tick)
+    copy = tmp_path / "wall-clock-copy.duckdb"
+    copyfile(tmp_path / "history.duckdb", copy)
+    reader = PITRecordedHistory(copy)
+    for cutoff in (clock + tick, clock + 3 * tick, clock + 5 * tick):
+        visible = reader.resolve_visibility(cutoff)
+        assert visible.version == baseline
+        assert (visible.before, visible.after) == (first, second)
+        assert reader.select_slices(visible.version.version_id, [_request()]).rows["value"].tolist() == [100.0]
+    visible = reader.resolve_visibility(clock + 11 * tick)
+    assert visible.version == corrected
+    assert (visible.before, visible.after) == (third, fourth)
+    assert reader.select_slices(visible.version.version_id, [_request()]).rows["value"].tolist() == [105.0]
+    for cutoff in (clock, clock + 6 * tick, clock + 9 * tick, clock + 10 * tick, clock + 21 * tick):
+        assert reader.resolve_visibility(cutoff) is None
+    with pytest.raises(ReplayError, match="timezone"):
+        reader.resolve_visibility(clock.tz_localize(None))
+
+
+def test_uncommitted_application_and_retry_do_not_supply_visibility(tmp_path, monkeypatch):
+    history, baseline = _baseline(tmp_path, _acquired())
+    correction = _acquired(105.0)
+    clock = pd.Timestamp("2025-01-12 12:00", tz="UTC")
+    step = pd.Timedelta(seconds=1)
+    assert history.resolve_visibility(clock) is None
+    publish = history._publish
+
+    def interrupt(conn, *args):
+        candidate = publish(conn, *args)
+        probe = _probe_at(history, monkeypatch, clock, clock + step)
+        assert probe.version == baseline
+        with pytest.raises(ReplayError, match="unavailable"):
+            history.select_slices(candidate.version_id, [_request()])
+        raise RuntimeError("interrupted write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(history, "_publish", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            history.apply(correction, previous_version=baseline.version_id)
+    second = _probe_at(history, monkeypatch, clock + 5 * step, clock + 6 * step)
+    assert history.resolve_visibility(clock + 3 * step).version == baseline
+    assert second.version == baseline
+    corrected = history.apply(correction, previous_version=baseline.version_id)
+    assert history.apply(correction, previous_version=baseline.version_id) == corrected
+    assert history.resolve_visibility(clock + 8 * step) is None
+
+
+def test_reader_sessions_and_clock_regression_leave_unverified_intervals(tmp_path, monkeypatch):
+    history, baseline = _baseline(tmp_path)
+    restarted = PITRecordedHistory(tmp_path / "history.duckdb")
+    clock = pd.Timestamp("2025-01-12 12:00", tz="UTC")
+    step = pd.Timedelta(seconds=1)
+    _probe_at(history, monkeypatch, clock, clock + step)
+    _probe_at(restarted, monkeypatch, clock + 10 * step, clock + 11 * step)
+    assert history.resolve_visibility(clock + 5 * step) is None
+
+    _probe_at(history, monkeypatch, clock + 20 * step, clock + 21 * step)
+    with pytest.raises(ReplayError, match="clock"):
+        _probe_at(history, monkeypatch, clock + 18 * step, clock + 19 * step)
+    next_probe = _probe_at(history, monkeypatch, clock + 24 * step, clock + 25 * step)
+    assert next_probe.version == baseline
+    assert history.resolve_visibility(clock + 22 * step) is None
+
+
+def test_visibility_receipt_rollback_and_corruption_fail_closed(tmp_path, monkeypatch):
+    history, baseline = _baseline(tmp_path)
+    clock = pd.Timestamp("2025-01-12 12:00", tz="UTC")
+    step = pd.Timedelta(seconds=1)
+    first = _probe_at(history, monkeypatch, clock, clock + step)
+    publish = recorded.publish_observation
+
+    def interrupt(conn, *args):
+        publish(conn, *args)
+        assert PITRecordedHistory(tmp_path / "history.duckdb").resolve_visibility(first.finished_at) is None
+        raise RuntimeError("interrupted observation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recorded, "publish_observation", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted observation"):
+            _probe_at(history, patch, clock + 4 * step, clock + 5 * step)
+    assert history.resolve_visibility(first.finished_at) is None
+    right = _probe_at(history, monkeypatch, clock + 6 * step, clock + 7 * step)
+    assert history.resolve_visibility(first.finished_at).after == right
+
+    with duckdb.connect(str(tmp_path / "history.duckdb")) as conn:
+        conn.execute(
+            "UPDATE pit_visibility_observations SET manifest = ? WHERE receipt_id = ?",
+            [b"corruption", right.receipt_id],
+        )
+    with pytest.raises(ReplayError, match="receipt.*digest"):
+        history.resolve_visibility(first.finished_at)
+    assert history.select_slices(baseline.version_id, [_request()]).recorded_version == baseline
 
 
 def test_versions_preserve_same_release_and_retry_cannot_replace_correction(tmp_path):
