@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from time import time_ns
-from typing import Any
+from typing import Any, NoReturn
 from uuid import uuid4
 
 import duckdb
@@ -28,9 +28,10 @@ from ..pit.ingestion import _prepare_fetch_result
 from ._visibility import (
     PITVisibilityObservation,
     PITVisibilityResolution,
+    publish_clock_fault,
     publish_observation,
-    read_observations,
-    resolve_observations,
+    recorded_clock_high_water,
+    resolve_recorded_visibility,
 )
 from .replay import (
     DatasetReplayStore,
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
 _VERSION_METADATA = "sequence, version_id, manifest"
 _VERSION_FIELDS = f"{_VERSION_METADATA}, rows"
 _MAX_SEQUENCE = (1 << 63) - 1
+_VISIBILITY_PROBE_LOCK = Lock()
 
 
 def _digest(data: bytes) -> str:
@@ -318,8 +320,8 @@ class PITRecordedHistory:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path).resolve()
         self._visibility_session = uuid4().hex
-        self._visibility_lock = Lock()
         self._last_visibility: int | None = None
+        self._pending_clock_fault: tuple[int, int | None] | None = None
 
     @contextmanager
     def _connect(self, *, create: bool = False) -> Iterator[duckdb.DuckDBPyConnection]:
@@ -402,16 +404,24 @@ class PITRecordedHistory:
 
     def observe_visibility(self) -> PITVisibilityObservation:
         """Record one head observation from a fresh local read transaction."""
-        with self._visibility_lock:
+        # Order the local clock probes with receipt publication across recorders.
+        with _VISIBILITY_PROBE_LOCK:
+            if self._pending_clock_fault is not None:
+                self._record_clock_fault()
             started = time_ns()
+            if self._last_visibility is not None and started < self._last_visibility:
+                self._reject_visibility_clock(started, None)
             with self._connect() as reader:
                 reader.begin()
-                head = _verified_history(reader)[-1][0]
+                high_water = recorded_clock_high_water(reader)
+                stepped = high_water is not None and started < high_water
+                head = None if stepped else _verified_history(reader)[-1][0]
+            if head is None:
+                self._last_visibility = high_water
+                self._reject_visibility_clock(started, None)
             finished = time_ns()
-            if finished <= started or (self._last_visibility is not None and started < self._last_visibility):
-                self._visibility_session = uuid4().hex
-                self._last_visibility = None
-                raise ReplayError("The local UTC clock failed to advance monotonically during visibility capture")
+            if finished <= started:
+                self._reject_visibility_clock(started, finished)
             # Remember the clock sample even if persisting the observation fails.
             self._last_visibility = finished
             with self._connect() as conn, _pit_write_transaction(conn):
@@ -420,14 +430,29 @@ class PITRecordedHistory:
                     raise ReplayError("The reader's observed version is no longer in the history")
                 return publish_observation(conn, self._visibility_session, head, started, finished)
 
+    def _reject_visibility_clock(self, started: int, finished: int | None) -> NoReturn:
+        self._pending_clock_fault = started, finished
+        self._record_clock_fault()
+        raise ReplayError("The local UTC clock failed to advance monotonically during visibility capture")
+
+    def _record_clock_fault(self) -> None:
+        assert self._pending_clock_fault is not None
+        started, finished = self._pending_clock_fault
+        with self._connect() as conn, _pit_write_transaction(conn):
+            publish_clock_fault(conn, self._visibility_session, started, finished, self._last_visibility)
+        self._visibility_session = uuid4().hex
+        self._last_visibility = None
+        self._pending_clock_fault = None
+
     def resolve_visibility(self, cutoff: pd.Timestamp) -> PITVisibilityResolution | None:
         """Resolve a UTC cutoff proven by reader observations, or return unknown."""
         cutoff = _utc(cutoff)
+        if self._pending_clock_fault is not None:
+            raise ReplayError("A detected local clock fault must be recorded before resolving visibility")
         with self._connect() as conn:
             conn.begin()
             history = _verified_history(conn)
-            observations = read_observations(conn, {version.version_id: version for version, _ in history})
-        return resolve_observations(cutoff, observations)
+            return resolve_recorded_visibility(conn, {version.version_id: version for version, _ in history}, cutoff)
 
     def select_slices(self, version_id: str, requests: Sequence[PITSelectionRequest]) -> PITSelectionResult:
         """Resolve one exact recorded version and read it with verified provenance."""

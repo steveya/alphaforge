@@ -213,8 +213,14 @@ if resolution is not None:
 ```
 
 Use one open `PITRecordedHistory` instance to collect each series of probes.
-The policy uses a trustworthy local system UTC clock and a continuously
-retained append-only lineage. A detected clock reversal starts a new session.
+The policy assumes a stable local system UTC clock throughout each session
+and a continuously retained append-only lineage. A detected clock reversal
+starts a new session.
+A clock-fault receipt invalidates its reader session and marks the repeated
+UTC interval unknown across sessions, up through the latest clock sample
+already recorded on the lineage. The detecting recorder blocks its own
+lookups and retries a pending fault before another probe. Independent readers
+see the invalidation when the receipt commits.
 A cutoff before the first proven interval, after the last proof, between
 different heads, or across a recorder restart without a same-session bracket
 returns `None` for unknown. Acquisition timestamps and writer acknowledgments
