@@ -359,6 +359,10 @@ separate work.
 
 ## Follow-on
 
-ALP-69 tracks evidence and resolution for reader-visible wall-clock cutoffs.
-The exact committed-version path already supports reproducible selection by
-recorded ID. [ALP-69](https://linear.app/quant-macro/issue/ALP-69/pit-recorded-history-verify-reader-visible-wall-clock-cutoffs).
+ALP-69 is Done. Two independent local reader probes from one recorder session
+can verify the same commit on both sides of a UTC cutoff. The resolver leaves
+gaps and repeated clock intervals unknown. Verified cutoffs resolve to an
+exact version ID for replay. [ALP-69](https://linear.app/quant-macro/issue/ALP-69/pit-recorded-history-verify-reader-visible-wall-clock-cutoffs) · [PR #55](https://github.com/steveya/alphaforge/pull/55).
+
+Mixed-version decision schedules can use those IDs to group requests by
+commit. [Reader-observed UTC cutoffs](../../docs/guides/pit-version-identity.md#reader-observed-utc-cutoffs).
